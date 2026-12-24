@@ -25,11 +25,20 @@ void seatTests() {
     put(w,0x1200,0);put(w,0x1204,2);put(c,0x1d70,s);put(v,0x38,base+0x1b665e0);put(s,0x500,uint8_t(1));put(s,0x518,3);
     CHECK(seated(base,b));put(s,0x518,2);CHECK(!seated(base,b));put(s,0x518,33);CHECK(!seated(base,b));
     put(s,0x518,3);put(s,0x500,uint8_t(0));CHECK(!seated(base,b));put(s,0x500,uint8_t(1));
+    // The other two passenger layouts have their own seat counts. The owner is
+    // still a different driver, and no passenger slot may extend past the spec.
+    put(c,0x10a8,s);v=base+0x1e90280;put(c,0,v);put(v,0x38,base+0x1b7ddb0);
+    put(s,0x3f0,3);CHECK(seated(base,b));put(s,0x3f0,2);CHECK(!seated(base,b));
+    v=base+0x1e91a20;put(c,0,v);put(v,0x38,base+0x1b7ddb0);
+    put(s,0x460,2);put(s,0x448,1);CHECK(seated(base,b));put(s,0x448,0);CHECK(!seated(base,b));
+    put(s,0x460,UINT32_MAX);put(s,0x448,4);CHECK(!seated(base,b));put(s,0x460,2);
+    put(w,0x1204,-1);CHECK(!seated(base,b));put(w,0x1204,2);
     put(w,0x1200,4);CHECK(!seated(base,b));put(g,0x11a84,-1);CHECK(!seated(base,b));
     put(g,0x11a84,1);CHECK(!seated(base,b));put(g,0x11a84,0);put(g,0x11b34,8);CHECK(!seated(base,b));
 }
 void airTests() {
     Station st; Receiver guest; Wire ping,reply; Lane host{},f{};
+    host.magic=Magic;host.role=static_cast<uint32_t>(Role::Host);host.album=1234;
     host.track=42;host.stamp=600000;host.duration=240000;host.position=73000;host.flags=Enabled|Playing;
     CHECK(guest.request(11,3000,true,ping)); CHECK(!guest.request(11,3200,true,ping));
     CHECK(st.answer(20,ping,600060,host,reply)); CHECK(st.audible(600061));CHECK(!st.audible(601861));
@@ -42,8 +51,8 @@ void airTests() {
     guest.project(3800,f);CHECK(f.position==73800);CHECK(guest.request(12,4000,true,ping));
     f={}; guest.project(4000,f);CHECK(f.track==0);CHECK(!guest.take(11,reply,4001));
     CHECK(st.answer(20,ping,601000,host,reply));CHECK(!reply.track);CHECK(!guest.take(12,reply,5201));
-    Wire w;CHECK(!decode(&w,31,ping));CHECK(!decode(nullptr,32,ping));w.echo=4;CHECK(decode(&w,32,ping));
-    w.magic=0;CHECK(!decode(&w,32,ping));w=reply;w.flags=0xffffffff;CHECK(!guest.take(12,w,4100));
+    Wire w;w.echo=4;CHECK(!decode(&w,32,ping));CHECK(!decode(nullptr,sizeof(w),ping));CHECK(decode(&w,sizeof(w),ping));
+    w.magic=0x31525444;CHECK(!decode(&w,sizeof(w),ping));w=reply;w.flags=0xffffffff;CHECK(!guest.take(12,w,4100));
     w=reply;w.track=1;w.len=10;CHECK(!guest.take(12,w,4100));
     for(int i=0;i<500;++i) {
         Station station; Receiver client; Wire p,r; Lane out{};
@@ -52,7 +61,66 @@ void airTests() {
         host.track=uint64_t(500+i);host.stamp=remote;host.position=5000+i;
         CHECK(client.request(15,local,true,p));CHECK(station.answer(16,p,remote+delay,host,r));
         CHECK(client.take(15,r,local+delay*2));client.project(local+delay*2+50,out);
-        CHECK(out.track==host.track && out.position==host.position+delay*2+50);
+        CHECK(out.track==host.track && out.album==host.album && out.position==host.position+delay*2+50);
     }
 }
-int main(){seatTests();airTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}
+void mediaTests() {
+    CHECK(Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 && offsetof(Lane,album)==48);
+    Lane song{};song.magic=Magic;song.role=static_cast<uint32_t>(Role::Host);song.stamp=100000;
+    song.track=MaxMediaId;song.album=MaxMediaId;song.duration=10000;song.position=1000;song.flags=Enabled|Playing;
+    Station station;Receiver guest;Wire p,r,decoded;Lane lane{};lane.flags=Inside;
+    CHECK(guest.request(1,2000,true,p));CHECK(station.answer(2,p,100010,song,r));
+    CHECK(decode(&r,sizeof(r),decoded) && decoded.track==MaxMediaId && decoded.album==MaxMediaId);
+    Wire bad=r;bad.track=MaxMediaId+1;CHECK(!decode(&bad,sizeof(bad),decoded) && !guest.take(1,bad,2010));
+    bad=r;bad.album=MaxMediaId+1;CHECK(!decode(&bad,sizeof(bad),decoded) && !guest.take(1,bad,2010));
+    bad=r;bad.track=0;bad.pos=bad.len=0;bad.flags=Enabled;CHECK(!decode(&bad,sizeof(bad),decoded) && !guest.take(1,bad,2010));
+    bad=p;bad.album=5;CHECK(!station.answer(3,bad,100011,song,decoded));
+    CHECK(guest.take(1,r,2020));guest.project(2030,lane);
+    CHECK(lane.track==MaxMediaId && lane.album==MaxMediaId && lane.position==1030);
+    guest.project(3821,lane); // Reuse the output to expose a stale ID or flags.
+    CHECK(!lane.track && !lane.album && !lane.position && !lane.duration && !lane.rtt && lane.flags==Inside);
+    CHECK(!guest.state.track && !guest.state.album);
+    CHECK(guest.request(1,4000,true,p));song.track=1;song.album=0;
+    CHECK(station.answer(2,p,100850,song,r) && r.track==1 && !r.album);
+    CHECK(guest.take(1,r,4010));guest.project(4011,lane);CHECK(lane.track==1 && !lane.album);
+    CHECK(guest.request(1,4500,true,p));CHECK(station.answer(2,p,100851,song,r) && !r.track && !r.album);
+    CHECK(guest.take(1,r,4510));guest.project(4511,lane);CHECK(!lane.track && !lane.album && lane.flags==Inside);
+    song.stamp=102000;song.album=456;song.position=9990;
+    CHECK(guest.request(1,5000,true,p));CHECK(station.answer(2,p,102000,song,r) && r.album==456);
+    CHECK(guest.take(1,r,5008));guest.project(5008,lane);CHECK(lane.position==9994 && lane.track==1 && lane.album==456);
+    guest.project(5014,lane);CHECK(!lane.track && !lane.album && lane.flags==Inside);
+    ++p.echo;CHECK(station.answer(2,p,102010,song,r) && !r.track && !r.album);
+    song.position=0;song.album=MaxMediaId+1;++p.echo;CHECK(station.answer(2,p,102011,song,r) && !r.track && !r.album);
+    song.album=3;song.track=MaxMediaId+1;++p.echo;CHECK(station.answer(2,p,102012,song,r) && !r.track && !r.album);
+    song.track=0;++p.echo;CHECK(station.answer(2,p,102013,song,r) && !r.track && !r.album);
+    song.track=55;song.role=static_cast<uint32_t>(Role::Guest);++p.echo;
+    CHECK(station.answer(2,p,102014,song,r) && !r.track && !r.album); // Old client snapshot at promotion.
+    song.role=static_cast<uint32_t>(Role::Host);song.magic=0x31525444;++p.echo;
+    CHECK(station.answer(2,p,102015,song,r) && !r.track && !r.album);
+    station.forget(2);CHECK(!station.audible(102016));
+    song.magic=Magic;
+    for (unsigned i=1;i<8;++i) {
+        p.flags=(i==7 ? Inside : 0); // Standing guests must not crowd out the last seated slot.
+        CHECK(station.answer(i,p,102020,song,r) && (i==7 ? r.track==55 && r.album==3 : !r.track && !r.album));
+    }
+    CHECK(station.audible(102020));station.forget(7);CHECK(!station.audible(102020));
+}
+void asymmetricTests() {
+    for (unsigned outbound : {10u,500u}) for (bool playing : {true,false}) {
+        const unsigned inbound=510-outbound;
+        Lane media{},lane{};media.magic=Magic;media.role=static_cast<uint32_t>(Role::Host);
+        media.stamp=8000000;media.track=25;media.album=66;media.flags=Enabled|(playing?Playing:0);
+        media.position=2500;media.duration=60000;
+        Station station;Receiver guest;Wire p,r;
+        CHECK(guest.request(1,1000,true,p));CHECK(station.answer(2,p,media.stamp+outbound,media,r));
+        CHECK(guest.take(1,r,1000+outbound+inbound));guest.project(1540,lane);
+        CHECK(lane.track==25 && lane.album==66 && lane.rtt==510);
+        CHECK(lane.position==(playing ? 2500+outbound+255+30 : 2500));
+        // With no shared clock, the unavoidable signed estimate error is +/-245 ms.
+        CHECK(int(lane.position)-int(playing?3040:2500)==(playing?int(outbound)-255:0));
+        CHECK(guest.request(1,1600,true,p));r.echo=p.echo;guest.invalidate();
+        CHECK(!guest.take(1,r,1610));guest.project(1610,lane);CHECK(!lane.track && !lane.album);
+        CHECK(!guest.request(1,1611,true,p)); // Broken transport does not cause a busy retry loop.
+    }
+}
+int main(){seatTests();airTests();mediaTests();asymmetricTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}

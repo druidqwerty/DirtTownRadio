@@ -27,14 +27,13 @@ internal sealed class ConsoleWindow : Form
     private static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DirtTownRadio");
     private static readonly string UserVolume=Path.Combine(Folder,"volume.txt");
     private readonly Radio radio=new();
-    private readonly CancellationTokenSource stop=new();
-    private readonly System.Windows.Forms.Timer pulse=new(){ Interval=75 };
+    private readonly System.Windows.Forms.Timer pulse=new(){ Interval=40 };
     private readonly CheckBox consent;
     private readonly Label track,state,mode,level,quality;
     private readonly Button arm,mute,pause,next,apply;
     private readonly TrackBar slider;
-    private Task? worker;
-    private bool closing,done,qualityBusy;
+    private readonly Button library;
+    private bool closing,qualityBusy,wasOn;
     private int lastKeys;
     private long saveAfter;
 
@@ -42,7 +41,7 @@ internal sealed class ConsoleWindow : Form
     {
         Text="Dirt Town Radio  /  Яндекс Музыка";
         SuspendLayout();
-        ClientSize=new Size(530,585); FormBorderStyle=FormBorderStyle.FixedSingle;
+        ClientSize=new Size(530,646); FormBorderStyle=FormBorderStyle.FixedSingle;
         StartPosition=FormStartPosition.CenterScreen; MaximizeBox=false;
         BackColor=Coal; ForeColor=Paper; Font=new Font("Segoe UI",10);
         int initial=35;
@@ -66,29 +65,33 @@ internal sealed class ConsoleWindow : Form
         next=ActionButton("Следующий",356,257,150,()=>radio.Next());
         Caption("В игре: Ctrl + ↑ / ↓  громкость     Ctrl + M  звук     Ctrl + →  трек",24,301,482,23,9,Dim);
         apply=ActionButton("Превосходное",24,340,150,()=>SetQuality());
-        quality=Caption("Качество Яндекс Музыки.\nВыберите до загрузки плейлиста.",188,324,318,76,9,Dim);
-        Caption("Все игроки: выберите один скачанный плейлист, отключите перемешивание и включите офлайн-режим в плеере.",24,408,482,53,10,Paper);
-        consent=new CheckBox { Bounds=new Rectangle(25,464,475,49), ForeColor=Dim, Font=new Font("Segoe UI",9.5f),
-            Text="Разрешаю управлять моей офлайн-очередью Яндекс Музыки и громкостью плеера до отключения радио." };
+        quality=Caption("Настройка качества в окне радио.\nОбычное приложение не затрагивается.",188,324,318,76,9,Dim);
+        library=ActionButton("Открыть Яндекс Музыку",24,403,482,async ()=>await radio.ShowPlayer());
+        Caption("Войдите в Яндекс Музыку. Хост выбирает трек в этом окне.\nГостям не нужен общий плейлист или скачанные песни.",24,448,482,52,10,Paper);
+        const string promise="Я вошёл и разрешаю радио управлять моей библиотекой:\nвключать трек хоста, менять позицию и громкость,\nвыбирать качество «Превосходное».";
+        consent=new CheckBox { Bounds=new Rectangle(25,506,20,65), AccessibleName=promise };
         Controls.Add(consent);
-        arm=ActionButton("Подключить радио",24,527,482,()=>{
-            if(radio.Enabled) {radio.Disable();consent.Checked=false;}
-            else if(consent.Checked) {SetQuality(); radio.Arm();}
+        var terms=Caption(promise,47,506,462,65,9.5f,Dim);
+        terms.Click+=(_,_)=>{if(consent.Enabled) consent.Checked=!consent.Checked;};
+        arm=ActionButton("Подключить радио",24,585,482,()=>{
+            if(radio.Enabled) {radio.Disconnect();consent.Checked=false;}
+            else if(consent.Checked && radio.Ready) {radio.Arm();SetQuality();}
+            RefreshPanel();
         },true);
         consent.CheckedChanged+=(_,_)=>RefreshPanel();
-        pulse.Tick+=(_,_)=>{Hotkeys();RefreshPanel();if(saveAfter>0 && Environment.TickCount64>=saveAfter)SaveLevel();};
+        pulse.Tick+=(_,_)=>{radio.Pulse();Hotkeys();RefreshPanel();if(saveAfter>0 && Environment.TickCount64>=saveAfter)SaveLevel();};
         RefreshPanel();
-        Shown+=(_,_)=>{worker=Task.Run(()=>radio.Run(stop.Token));pulse.Start();};
+        Shown+=(_,_)=>pulse.Start();
         FormClosing+=Shutdown;
         AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
         ResumeLayout(true);
     }
     private async void SetQuality()
     {
-        if(qualityBusy) return;
+        if(qualityBusy || radio.Player is not { Active:true } current) return;
         qualityBusy=true; apply.Enabled=false; quality.Text="Проверяю выбор в плеере…";
-        var result=await Task.Run(Quality.SelectSuperb);
-        if(!closing) {quality.Text=result;qualityBusy=false;apply.Enabled=true;}
+        var result=await Quality.SelectSuperb(current);
+        if(!closing) {quality.Text=radio.Player==current?result:"Нет подключения к плееру";qualityBusy=false;}
     }
     private void SaveLevel()
     {
@@ -99,20 +102,18 @@ internal sealed class ConsoleWindow : Form
         } catch(Exception e) when(e is IOException or UnauthorizedAccessException) { level.Text=radio.Volume+" % • не сохранено"; }
         saveAfter=0;
     }
-    private async void Shutdown(object? sender,FormClosingEventArgs e)
+    private void Shutdown(object? sender,FormClosingEventArgs e)
     {
-        if(done) return;
-        e.Cancel=true;
-        if(closing) return;
-        closing=true; Enabled=false; pulse.Stop(); if(saveAfter!=0) SaveLevel();
-        radio.Disable(); stop.Cancel();
-        if(worker!=null) await worker;
-        done=true; BeginInvoke(new Action(Close));
+        closing=true; pulse.Stop();radio.Disconnect(); if(saveAfter!=0) SaveLevel();
     }
     private void RefreshPanel()
     {
         bool on=radio.Enabled;
-        consent.Enabled=!on; arm.Enabled=on || consent.Checked;
+        bool reset=wasOn && !on;wasOn=on;
+        if(reset || radio.Player==null) consent.Checked=false;
+        apply.Enabled=!qualityBusy && radio.Ready;
+        library.Text=radio.Player==null?"Открыть Яндекс Музыку":"Показать плеер Яндекс Музыки";
+        consent.Enabled=!on && radio.Ready; arm.Enabled=on || (consent.Checked && radio.Ready);
         arm.Text=on?"Отключить радио":"Подключить радио";
         pause.Enabled=next.Enabled=on && radio.IsHost;
         pause.Text=radio.Paused?"Продолжить":"Пауза эфира";
@@ -131,7 +132,14 @@ internal sealed class ConsoleWindow : Form
     {
         var b=new Button{Bounds=new Rectangle(x,y,width,38),FlatStyle=FlatStyle.Flat,Text=text,
             Font=new Font("Segoe UI",10,FontStyle.Bold),BackColor=main?Accent:PanelInk,ForeColor=main?Coal:Paper,Cursor=Cursors.Hand};
-        b.FlatAppearance.BorderSize=0; b.Click+=(_,_)=>action(); Controls.Add(b); return b;
+        b.FlatAppearance.BorderSize=0; b.Click+=(_,_)=>action();
+        b.Paint+=(_,e)=>{
+            if(b.Enabled) return;
+            e.Graphics.Clear(main?Color.FromArgb(80,70,44):PanelInk);
+            TextRenderer.DrawText(e.Graphics,b.Text,b.Font,b.ClientRectangle,main?Accent:Dim,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+        };
+        Controls.Add(b); return b;
     }
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);

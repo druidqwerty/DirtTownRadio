@@ -14,7 +14,7 @@ namespace {
 using Id = uint64_t;
 using Handle = uint32_t;
 using Text = std::string_view;
-constexpr int channel = 0x445452; // DTR, independent of the game's socket lanes.
+constexpr int channel = 0x44545232; // DTR2, separate from DTR1 and the game's socket lanes.
 constexpr int reliable = 8, connected = 3, ok = 1, maxBytes = 64;
 constexpr unsigned capacity = 64;
 
@@ -100,29 +100,39 @@ int acceptHook(void* sockets, Handle h) {
     if (result == ok) track(sockets, h, true);
     return result;
 }
-bool closeHook(void* sockets, Handle h, int reason, const char* debug, bool linger) {
-    {
-        WriteLock lock;
-        auto& s = observed;
-        if (s.sockets == sockets) for (unsigned i = 0; i < s.count; ++i) {
-            if (s.links[i].handle != h) continue;
-            s.links[i] = s.links[--s.count];
-            ++s.revision;
-            break;
-        }
+void changed(Observed& s) {
+    if (!s.listener && !s.count) {
+        s.sockets = nullptr;
+        s.overflow = false;
     }
-    return origClose(sockets, h, reason, debug, linger);
+    ++s.revision;
+}
+bool closeHook(void* sockets, Handle h, int reason, const char* debug, bool linger) {
+    if (!origClose(sockets, h, reason, debug, linger)) return false;
+    WriteLock lock;
+    auto& s = observed;
+    if (s.sockets == sockets) for (unsigned i = 0; i < s.count; ++i) {
+        if (s.links[i].handle != h) continue;
+        s.links[i] = s.links[--s.count];
+        changed(s);
+        break;
+    }
+    return true;
 }
 bool stopHook(void* sockets, Handle h) {
-    {
-        WriteLock lock;
-        if (sockets == observed.sockets && h && h == observed.listener) {
-            const auto next = observed.revision + 1;
-            observed = {};
-            observed.revision = next;
-        }
+    if (!origStop(sockets, h)) return false;
+    WriteLock lock;
+    auto& s = observed;
+    if (sockets == s.sockets && h && h == s.listener) {
+        // A guest's outbound connection to the host is not owned by its listener.
+        s.listener = 0;
+        unsigned kept = 0;
+        for (unsigned i = 0; i < s.count; ++i)
+            if (!s.links[i].incoming) s.links[kept++] = s.links[i];
+        s.count = kept;
+        changed(s);
     }
-    return origStop(sockets, h);
+    return true;
 }
 
 // A socket may be open only to compare/fetch mods. A guest also opens a
@@ -168,6 +178,13 @@ struct Admission {
             if (candidates[i].handle == h) return candidates[i].admitted;
         return false;
     }
+    // A transport gap is not a session exit. Preserve only the last confirmed
+    // guest's host as a hint; it cannot authorize anything without a new
+    // "back with the host" event and a live outgoing link to that exact ID.
+    void disconnected() {
+        if (role == Role::Host) *this = {};
+        else if (role == Role::Guest) role = Role::Unknown;
+    }
     void line(Text t) {
         if (!consume(t, "net: ")) return;
         Id id = 0, player = 0;
@@ -197,7 +214,7 @@ struct Admission {
         } else if (consume(t, "the link to the host dropped")) {
             if (role == Role::Guest) role = Role::Unknown;
         } else if (consume(t, "back with the host as player ")) {
-            if (role == Role::Unknown && host) role = Role::Guest;
+            if (role == Role::Unknown && host && number(t, player)) role = Role::Guest;
         } else if (consume(t, "left the session") || consume(t, "the host is gone") ||
                    consume(t, "join refused:") || consume(t, "join given up") ||
                    consume(t, "the host was lost") || t.find(", the session is over") != Text::npos) {
@@ -356,14 +373,19 @@ void receive() {
 }
 
 void updateRoster(const Roster& next, bool enabled) {
+    void* nextTransport = enabled && next.count ? api.messages() : nullptr;
     if (transport) for (unsigned i = 0; i < roster.count; ++i) {
         const Peer& old = roster.peers[i];
         const auto* peer = next.find(old.id);
-        if (!enabled || !peer || peer->handle != old.handle || next.role != roster.role)
+        if (transport != nextTransport || !peer || peer->handle != old.handle || next.role != roster.role) {
+            // A new handle can replace the old one in a single frame, without
+            // an intervening role/Steam ID change. Retire pending echoes too.
+            on_disconnect(old.id);
             api.close(transport, &old.identity, channel);
+        }
     }
     roster = next;
-    transport = enabled && roster.count ? api.messages() : nullptr;
+    transport = nextTransport;
     if (transport) for (unsigned i = 0; i < roster.count; ++i)
         api.accept(transport, &roster.peers[i].identity);
 }
@@ -447,7 +469,7 @@ void steam_frame(bool enabled) {
         refreshAt = now + 200;
         void* user = active ? api.user() : nullptr;
         const Id self = user ? api.self(user) : 0;
-        if (!active) journal.state = {};
+        if (!active) journal.state.disconnected();
         const bool ready = self && journal.pump(self, now);
         // An unfinished read is not evidence of a disconnect. Reuse only an
         // unchanged roster, and never retain permission across a socket change.
@@ -458,6 +480,8 @@ void steam_frame(bool enabled) {
         }
         wasEnabled = enabled;
     }
-    if (enabled && transport) receive();
+}
+void steam_receive() {
+    if (transport) receive();
 }
 } // namespace radio

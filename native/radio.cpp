@@ -12,13 +12,9 @@ namespace {
 Addr image;
 void (*render)();
 Lane *shared;
-Station station;
-Receiver receiver;
+Session session;
 Lane media;
-Tick clockNow;
 bool online;
-Role previous=Role::Unknown;
-uint64_t previousHost=0;
 
 bool supported() {
     wchar_t path[MAX_PATH]{};
@@ -58,29 +54,11 @@ Lane readPlayer() {
     return snapshot;
 }
 void frame(bool inWorld,bool inside) {
-    clockNow=GetTickCount64();
     media=readPlayer();
-    bool enabled=inWorld && media.magic==Magic && (media.flags&Enabled) && fresh(clockNow,media.stamp,850);
+    const bool enabled=inWorld && media.magic==Magic && (media.flags&Enabled) && fresh(GetTickCount64(),media.stamp,850);
     if (online) steam_frame(enabled);
-    Role role=online ? steam_role() : Role::Unknown;
-    // A dropped host must never turn a guest into an independent station in this world.
-    static bool guestWorld=false;
-    if (!inWorld || role==Role::Host) guestWorld=false;
-    else if (role==Role::Guest) guestWorld=true;
-    else if (guestWorld && role==Role::Offline) role=Role::Unknown;
-    const uint64_t host=online ? steam_host() : 0;
-    if (!enabled || previous!=role || previousHost!=host) {
-        station=Station{}; receiver=Receiver{}; previous=role; previousHost=host;
-    }
-    Lane data{}; data.magic=Magic; data.stamp=clockNow;
-    data.role=static_cast<uint32_t>(inWorld ? role : Role::Unknown);
-    if (inside) data.flags|=Inside;
-    if (enabled && role==Role::Guest) {
-        Wire ping;
-        if (receiver.request(host,clockNow,inside,ping)) steam_send(host,&ping,sizeof(ping));
-        receiver.project(clockNow,data);
-    } else if (enabled && role==Role::Host && station.audible(clockNow)) data.flags|=Audience;
-    publish(data);
+    session.begin(inWorld,enabled && online,online ? steam_role() : Role::Unknown,online ? steam_host() : 0);
+    publish(session.project(inside,GetTickCount64()));
 }
 __declspec(noinline) void draw() {
     const auto caller=reinterpret_cast<Addr>(_ReturnAddress())-image;
@@ -97,7 +75,7 @@ DWORD WINAPI boot(void*) {
     HMODULE self=nullptr;
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCWSTR>(&boot),&self)) return 0;
-    wchar_t name[80]; swprintf_s(name,L"Local\\DirtTownRadio.v1.%lu",GetCurrentProcessId());
+    wchar_t name[80]; swprintf_s(name,L"Local\\DirtTownRadio.v2.%lu",GetCurrentProcessId());
     auto map=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Lane)*2,name);
     const DWORD status=GetLastError();
     if (!map) return 0;
@@ -114,13 +92,12 @@ DWORD WINAPI boot(void*) {
     return 0;
 }
 }
+void on_disconnect(uint64_t peer) {
+    session.disconnect(peer);
+}
 void on_packet(uint64_t from,const void* bytes,int size) {
     Wire w;
-    if (!decode(bytes,size,w)) return;
-    if (steam_role()==Role::Host) {
-        Wire reply;
-        if (station.answer(from,w,clockNow,media,reply)) steam_send(from,&reply,sizeof(reply));
-    } else if (steam_role()==Role::Guest && steam_host()==from) receiver.take(from,w,clockNow);
+    if (decode(bytes,size,w)) session.packet(from,w,GetTickCount64(),media);
 }
 }
 BOOL WINAPI DllMain(HMODULE mod,DWORD event,LPVOID) {

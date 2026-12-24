@@ -1,5 +1,6 @@
 // Standalone offline simulation. No game, Steam client, or real hooks.
 #include "../native/steam.cpp"
+#include "../native/sync.hpp"
 #include <cstdio>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "steam_test:%d: %s\n", __LINE__, #x); return 1; } } while (false)
@@ -9,6 +10,11 @@ namespace {
 constexpr Id local = 76561198000000001ull, leader = local + 1, friendId = local + 2;
 int token, sent, accepted, closed, released, delivered;
 Id deliveredBy;
+Session session;
+Lane media;
+Wire lastSent;
+Tick testTick=5000;
+bool canClose=true, canStop=true;
 Handle outHandle = 1;
 struct Sim { Id id; int state; Handle listener; } links[8]{};
 MessagePrefix input[8]{};
@@ -26,9 +32,10 @@ void setup() {
     api.messages = []() -> void* { return &token; };
     api.accept = [](void*, const Identity*) { ++accepted; return true; };
     api.close = [](void*, const Identity*, int ch) { ++closed; return ch == channel; };
-    api.send = [](void*, const Identity*, const void*, uint32_t, int flags, int ch) {
+    api.send = [](void*, const Identity*, const void* bytes, uint32_t size, int flags, int ch) {
         ++sent;
-        return flags == reliable && ch == channel ? ok : 0;
+        if (size==sizeof(Wire)) std::memcpy(&lastSent,bytes,sizeof(Wire));
+        return flags == reliable && ch == 0x44545232 ? ok : 0;
     };
     api.receive = [](void*, int ch, void** batch, int n) {
         if (ch != channel || n < queued) return 0;
@@ -41,13 +48,30 @@ void setup() {
     origListen = [](void*, int, int, const void*) -> Handle { return 7; };
     origConnect = [](void*, const Identity*, int, int, const void*) -> Handle { return outHandle; };
     origAccept = [](void*, Handle h) { return h ? ok : 0; };
-    origClose = [](void*, Handle, int, const char*, bool) { return true; };
-    origStop = [](void*, Handle) { return true; };
+    origClose = [](void*, Handle, int, const char*, bool) { return canClose; };
+    origStop = [](void*, Handle) { return canStop; };
 }
 void feed(Text line) { journal.parse(line.data(), line.size()); }
 void sync(bool enabled = true) { updateRoster(select(snapshot(), journal.state, local), enabled); }
+void enqueue(Id from,const Wire& w) {
+    input[0]={&w,sizeof(w),0,identity(from)};
+    queued=1;
+}
+void offlineFrame() {
+    // No active socket => no filesystem or Steam lookups, even in the real frame path.
+    installed=true;
+    refreshAt=0;
+    steam_frame(true);
+    installed=false;
+    session.begin(true,true,steam_role(),steam_host());
+}
 } // namespace
-void on_packet(uint64_t from, const void*, int) { ++delivered; deliveredBy = from; }
+void on_disconnect(uint64_t peer) { session.disconnect(peer); }
+void on_packet(uint64_t from, const void* data, int size) {
+    ++delivered; deliveredBy = from;
+    Wire w;
+    if (decode(data,size,w)) session.packet(from,w,testTick,media);
+}
 int simulate() {
     setup();
     sync();
@@ -121,13 +145,83 @@ int simulate() {
     feed("net: back with the host as player 2 after 0.5 s and 1 attempt(s)\n");
     sync();
     CHECK(steam_role() == Role::Guest);
-    closeHook(&token, 1, 0, nullptr, false);
+    const auto rev=snapshot().revision;
+    canClose=canStop=false;
+    CHECK(!closeHook(&token,1,0,nullptr,false) && !stopHook(&token,7));
+    CHECK(snapshot().revision==rev && steam_send(leader,&token,4));
+    canClose=canStop=true;
+    links[6]={friendId,connected,7};
+    acceptHook(&token,6);
+    CHECK(stopHook(&token,7));
     sync();
-    CHECK(!steam_host() && !steam_send(friendId, &token, 4));
-    stopHook(&token, 7);
+    CHECK(!snapshot().listener && snapshot().count==2); // Only outgoing connections survive.
+    CHECK(steam_role()==Role::Guest && steam_host()==leader && steam_send(leader,&token,4));
+    session.begin(true,false,steam_role(),steam_host());
+    CHECK(session.project(true,testTick).role==static_cast<uint32_t>(Role::Guest));
+    closeHook(&token,1,0,nullptr,false);
     sync();
-    CHECK(steam_role() == Role::Offline && !steam_host());
-    std::puts("Steam lifecycle, role, admission and transport: PASS");
+    CHECK(!steam_host() && !steam_send(friendId,&token,4));
+    closeHook(&token,3,0,nullptr,false);
+    CHECK(!snapshot().count && !snapshot().listener);
+    offlineFrame();
+    CHECK(steam_role()==Role::Offline && !steam_host() && session.role==Role::Unknown);
+    CHECK(journal.state.role==Role::Unknown && journal.state.host==leader);
+    // Neither a live connection alone nor the wrong peer plus a recovery event is sufficient.
+    outHandle=4; links[4]={friendId,connected,0};
+    connectHook(&token,nullptr,0,0,nullptr);sync();
+    CHECK(steam_role()==Role::Unknown);
+    feed("net: back with the host as player 2 after 0.5 s and 1 attempt(s)\n");sync();
+    CHECK(steam_role()==Role::Unknown && !steam_send(friendId,&token,4));
+    outHandle=5;links[5]={leader,connected,0};
+    connectHook(&token,nullptr,0,0,nullptr);sync();
+    CHECK(steam_role()==Role::Guest && steam_host()==leader);
+    session.begin(true,true,steam_role(),steam_host());
+    CHECK(!session.project(true,testTick).track && lastSent.echo==testTick && lastSent.flags==Inside);
+    Wire reply{};reply.echo=testTick;reply.track=456;reply.album=987;reply.pos=500;reply.len=5000;reply.flags=Enabled|Playing;
+    enqueue(leader,reply);testTick+=40;session.begin(true,true,steam_role(),steam_host());
+    auto lane=session.project(true,testTick);
+    CHECK(lane.track==456 && lane.album==987 && lane.position==520);
+    testTick+=500;session.project(true,testTick);reply.echo=lastSent.echo;
+    // Replace the same host's handle between frames. No socket-free tick or new ID.
+    closeHook(&token,5,0,nullptr,false);outHandle=1;
+    connectHook(&token,nullptr,0,0,nullptr);sync();
+    CHECK(steam_role()==Role::Guest && steam_host()==leader && !session.receiver.host);
+    const int beforeReplacement=sent;
+    session.begin(true,true,steam_role(),steam_host());
+    lane=session.project(true,testTick); // Same timer quantum as the retired request.
+    CHECK(sent==beforeReplacement && !lane.track && !lane.album);
+    enqueue(leader,reply);testTick+=10;session.begin(true,true,steam_role(),steam_host());
+    lane=session.project(true,testTick);
+    CHECK(sent==beforeReplacement+1 && lastSent.echo==testTick);
+    CHECK(!lane.track && !lane.album && !lane.position && !(lane.flags&Playing));
+    closeHook(&token,1,0,nullptr,false);closeHook(&token,4,0,nullptr,false);
+    CHECK(!snapshot().count && !snapshot().listener);
+    offlineFrame();offlineFrame();
+    CHECK(journal.state.host==leader && session.role==Role::Unknown);
+    feed("net: left the session, 0.00 s to send what was queued\nnet: back with the host as player 2 after 5 s and 2 attempt(s)\n");
+    CHECK(!journal.state.host && journal.state.role==Role::Unknown);
+    session.begin(false,false,Role::Offline,0);
+    session.begin(true,false,Role::Offline,0);CHECK(session.role==Role::Offline);
+
+    // Membership refresh must not deliver a queued request into the old station.
+    listenHook(&token,0,0,nullptr);links[6]={friendId,connected,7};acceptHook(&token,6);
+    feed("net: hosting on Steam as 76561198000000001\nnet: Steam connection 6 sends at up to 1024 KB/s\nnet: player 1 joined, drives nothing\n");
+    sync();CHECK(steam_role()==Role::Host);
+    media.magic=Magic;media.role=static_cast<uint32_t>(Role::Host);media.flags=Enabled|Playing;
+    media.track=777;media.album=888;media.stamp=testTick;media.duration=10000;
+    Wire ping{};ping.flags=Inside;ping.echo=800000;enqueue(friendId,ping);
+    installed=true;refreshAt=UINT64_MAX;wasEnabled=true; // Already refreshed by sync(), no journal I/O.
+    steam_frame(true);installed=false;
+    CHECK(queued==1 && session.role==Role::Offline);
+    session.begin(true,true,steam_role(),steam_host());
+    lane=session.project(false,testTick);
+    CHECK(queued==0 && (lane.flags&Audience) && !(lane.flags&Inside));
+    CHECK(lastSent.echo==ping.echo && lastSent.track==777 && lastSent.album==888);
+    closeHook(&token,6,0,nullptr,false);sync();
+    CHECK(!(session.project(false,testTick+1).flags&Audience));
+    stopHook(&token,7);sync();
+    CHECK(steam_role()==Role::Offline && !steam_host());
+    std::puts("Steam lifecycle, roles, reconnects, first ping, v2 transport: PASS");
     return 0;
 }
 } // namespace radio

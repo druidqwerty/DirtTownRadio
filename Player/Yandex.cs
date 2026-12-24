@@ -1,128 +1,124 @@
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 using System;
+using System.Drawing;
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
-using Windows.Foundation;
-using Windows.Media.Control;
-using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
-using Status = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+using System.Windows.Forms;
 
 namespace DirtRadio;
 
-internal sealed record Track(string Title, string Artist, string Album, long DurationMs, long PositionMs, bool Playing);
-
-// SMTC identifies the app, not the source of the audio. The user selects the offline queue in the player.
-internal sealed class Yandex
+// A separate user-authorized library view. No access to the user's other tabs, desktop media sessions,
+// passwords, cookies, storage or audio stream. Closing this form also destroys the dedicated player.
+internal sealed class Yandex : Form
 {
-    private const string AppId = "ru.yandex.desktop.music";
-    private readonly Session session;
-
-    private Yandex(Session session) => this.session = session;
-
-    public static async Task<Yandex?> ConnectAsync()
+    internal const string Origin="https://music.yandex.ru";
+    private readonly WebView2 view=new(){Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(25,29,32)};
+    private CoreWebView2? web;
+    private bool loaded;
+    private int generation;
+    public bool Active => !IsDisposed && web!=null && loaded && Music(web.Source);
+    public int Generation=>generation;
+    public bool Muted => web?.IsMuted ?? true;
+    public event Action? InvalidatedPlayer;
+    public Yandex()
     {
-        try
-        {
-            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync()
-                .AsTask().ConfigureAwait(false);
-            Session? match = null;
-            foreach (var candidate in manager.GetSessions())
-            {
-                // Never use the system's current session, a substring or a bare executable name.
-                if (!string.Equals(candidate.SourceAppUserModelId, AppId, StringComparison.Ordinal)) continue;
-                if (match != null) return null;
-                match = candidate;
-            }
-            return match == null ? null : new Yandex(match);
-        }
-        catch (Exception) { return null; } // SMTC denied, unavailable, or disconnected.
+        Text="Dirt Town Radio  /  Яндекс Музыка"; ClientSize=new Size(1150,735);
+        StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(730,510);
+        Controls.Add(view);
     }
-
-    public async Task<Track?> ReadAsync()
+    private static bool Trusted(Uri u) => u.Scheme==Uri.UriSchemeHttps && u.IsDefaultPort && string.IsNullOrEmpty(u.UserInfo);
+    internal static bool Music(string? url) => Uri.TryCreate(url,UriKind.Absolute,out var u) && Trusted(u) && u.Host=="music.yandex.ru";
+    internal static bool Allowed(string? url) => Uri.TryCreate(url,UriKind.Absolute,out var u) && Trusted(u) &&
+        u.Host is "music.yandex.ru" or "passport.yandex.ru" or "passport.yandex.com" or "id.yandex.ru" or "oauth.yandex.ru" or "yandex.ru" or "sso.passport.yandex.ru";
+    internal static string Page(ulong id,ulong album)
     {
-        try
-        {
-            var media = await session.TryGetMediaPropertiesAsync().AsTask().ConfigureAwait(false);
-            if (media == null || string.IsNullOrWhiteSpace(media.Title)) return null;
-            var playback = session.GetPlaybackInfo();
-            if (playback == null || playback.PlaybackStatus == Status.Closed) return null;
-
-            bool playing = playback.PlaybackStatus == Status.Playing;
-            var timeline = session.GetTimelineProperties();
-            long duration = 0, position = 0;
-            if (timeline != null)
-            {
-                var start = timeline.StartTime;
-                duration = Math.Max(0, (timeline.EndTime - start).Ticks / TimeSpan.TicksPerMillisecond);
-                position = Math.Max(0, (timeline.Position - start).Ticks / TimeSpan.TicksPerMillisecond);
-                if (duration > 0) position = Math.Min(position, duration);
-
-                // Chromium can publish the anchor only on a state change. Ignore future/default
-                // timestamps, stale anchors from a previous track and implausible playback rates.
-                if (playing && duration > position && timeline.Position >= start)
-                {
-                    double age = (DateTimeOffset.UtcNow - timeline.LastUpdatedTime).TotalMilliseconds;
-                    double rate = playback.PlaybackRate ?? 1;
-                    double advance = age * rate;
-                    if (age is > 0 and <= 3_600_000 && rate is > 0 and <= 4 && advance <= duration - position + 1000)
-                        position = Math.Min(duration, position + (long)advance);
-                }
-            }
-            return new Track(media.Title, media.Artist ?? "", media.AlbumTitle ?? "", duration, position, playing);
-        }
-        catch (Exception) { return null; }
+        if(!Track.Ids(id,album)) throw new ArgumentOutOfRangeException(nameof(id));
+        return album==0?$"{Origin}/track/{id}":$"{Origin}/album/{album}/track/{id}";
     }
-
-    public Task<bool> PauseAsync() => TryAsync(session.TryPauseAsync);
-    public Task<bool> PlayAsync() => TryAsync(session.TryPlayAsync);
-    public Task<bool> NextAsync() => TryAsync(session.TrySkipNextAsync);
-    public Task<bool> PreviousAsync() => TryAsync(session.TrySkipPreviousAsync);
-
-    public Task<bool> SeekAsync(long ms) => TryAsync(() =>
+    public async Task InitializeAsync()
     {
-        if (ms < 0) return null;
-        var timeline = session.GetTimelineProperties();
-        if (timeline == null) return null;
-        long ticks = checked(timeline.StartTime.Ticks + ms * TimeSpan.TicksPerMillisecond);
-        if (timeline.EndTime > timeline.StartTime && ticks > timeline.EndTime.Ticks) return null;
-        if (timeline.MaxSeekTime > timeline.MinSeekTime &&
-            (ticks < timeline.MinSeekTime.Ticks || ticks > timeline.MaxSeekTime.Ticks)) return null;
-        return session.TryChangePlaybackPositionAsync(ticks);
-    });
-
-    private static async Task<bool> TryAsync(Func<IAsyncOperation<bool>?> command)
-    {
-        try
-        {
-            var operation = command();
-            return operation != null && await operation.AsTask().ConfigureAwait(false);
-        }
-        catch (Exception) { return false; } // Do not retry a possibly delivered command.
+        string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DirtTownRadio","Library-v2");
+        var env=await CoreWebView2Environment.CreateAsync(null,profile);
+        if(IsDisposed) return;
+        await view.EnsureCoreWebView2Async(env);
+        if(IsDisposed) return;
+        var core=web=view.CoreWebView2;
+        core.IsMuted=true;
+        core.Settings.AreHostObjectsAllowed=false;
+        core.Settings.IsWebMessageEnabled=false;
+        core.Settings.IsPasswordAutosaveEnabled=false;
+        core.Settings.IsGeneralAutofillEnabled=false;
+        core.Settings.IsStatusBarEnabled=true;
+        core.DownloadStarting+=(_,e)=>e.Cancel=true;
+        core.PermissionRequested+=(_,e)=>e.State=CoreWebView2PermissionState.Deny;
+        core.NewWindowRequested+=(_,e)=>{
+            e.Handled=true;
+            if(Allowed(e.Uri) && e.IsUserInitiated) core.Navigate(e.Uri);
+        };
+        core.LaunchingExternalUriScheme+=(_,e)=>e.Cancel=true;
+        core.NavigationStarting+=(_,e)=>{
+            if(!Allowed(e.Uri)) {e.Cancel=true;return;}
+            InvalidateDocument();
+        };
+        core.NavigationCompleted+=(_,e)=>{
+            if(IsDisposed) return;
+            loaded=e.IsSuccess && Music(core.Source);
+            Text="Dirt Town Radio  /  "+(Uri.TryCreate(core.Source,UriKind.Absolute,out var uri)?uri.Host:"Нет соединения");
+        };
+        core.ProcessFailed+=(_,_)=>{if(!IsDisposed) BeginInvoke(new Action(Close));};
+        using var stream=typeof(Yandex).Assembly.GetManifestResourceStream("DirtRadio.controls.js")!;
+        using var reader=new StreamReader(stream);
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(reader.ReadToEnd());
+        if(!IsDisposed) core.Navigate(Origin+"/collection");
     }
-}
-
-// UI Automation and WASAPI expose PIDs instead of the SMTC app ID. Check the image on every pass.
-internal static class YandexProcess
-{
-    internal const string Name = "Яндекс Музыка";
-    private static readonly string Image = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Programs", "YandexMusic", Name + ".exe");
-
-    internal static bool IsOfficial(int pid)
+    private void InvalidateDocument()
     {
-        if (pid <= 0) return false;
-        using var process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
-        if (process.IsInvalid) return false;
-        int length = Image.Length + 1;
-        var path = new char[length];
-        return QueryFullProcessImageNameW(process, 0, path, ref length) && length == Image.Length &&
-               Image.AsSpan().Equals(path.AsSpan(0, length), StringComparison.OrdinalIgnoreCase);
+        loaded=false;++generation;
+        if(web!=null) web.IsMuted=true;
+        InvalidatedPlayer?.Invoke();
     }
-
-    [DllImport("kernel32.dll", ExactSpelling = true)]
-    private static extern SafeProcessHandle OpenProcess(uint access, bool inheritHandle, int processId);
-
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    private static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, int flags, [Out] char[] image, ref int length);
+    public void Silence()
+    {
+        if(web!=null && !IsDisposed && !web.IsMuted) web.IsMuted=true;
+    }
+    public void AllowSound(int expected)
+    {
+        if(expected==generation && Active && web!.IsMuted) web.IsMuted=false;
+    }
+    public void OpenTrack(Frame f)
+    {
+        if(!Active || !Track.Ids(f.Song,f.Album)) return;
+        Silence();web!.Navigate(Page(f.Song,f.Album));
+    }
+    private async Task<string> Control(string expression)
+    {
+        int epoch=generation;
+        if(!Active) return "null";
+        string answer=await web!.ExecuteScriptAsync("location.origin==='https://music.yandex.ru' && window.__dtr2 ? window.__dtr2."+expression+" : null").WaitAsync(TimeSpan.FromSeconds(2));
+        return !IsDisposed && epoch==generation && Active && answer.Length<=4096 ? answer : "null";
+    }
+    public async Task<Track?> Read(int volume)
+    {
+        var raw=await Control($"sample({Math.Clamp(volume,0,100)})");
+        return JsonSerializer.Deserialize<Track>(raw);
+    }
+    public async Task<bool> Act(Command action,ulong id,ulong album,long value)
+    {
+        if(action!=Command.Pause && !Track.Ids(id,album)) return false;
+        if(action is not (Command.Start or Command.Select or Command.Pause or Command.Seek or Command.Next)) return false;
+        var op=action.ToString().ToLowerInvariant();
+        return await Control(FormattableString.Invariant($"control('{op}',{id},{album},{Math.Clamp(value,0,86400000)})"))=="true";
+    }
+    public async Task<bool> QualityStage(string action)
+    {
+        if(action is not ("open" or "choose" or "check" or "close")) return false;
+        return await Control($"preset('{action}')")=="true";
+    }
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        try {InvalidateDocument();} catch (Exception) {loaded=false;}
+        base.OnFormClosing(e);
+    }
 }

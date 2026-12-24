@@ -34,9 +34,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference=$true
           dotnet publish Player/DirtRadio.csproj -c Release -o build/player -warnaserror
           dotnet run -c Release --project tests/PlayerChecks.csproj
+          node --check Player/controls.js
       - name: Package and verify every ZIP entry
         run: |
-          $tag=if ($env:GITHUB_REF_TYPE -eq 'tag') {$env:GITHUB_REF_NAME} else {'v0.1.0-preview.1'}
+          $tag=if ($env:GITHUB_REF_TYPE -eq 'tag') {$env:GITHUB_REF_NAME} else {'v0.2.0-preview.1'}
           ./tools/package.ps1 -Tag $tag
       - name: Attest package and both binaries
         if: github.event_name != 'pull_request'
