@@ -2,9 +2,6 @@
 #include "../native/steam.cpp"
 #include <cstdio>
 
-extern "C" MH_STATUS WINAPI MH_CreateHook(LPVOID, LPVOID, LPVOID*) { return MH_ERROR_NOT_INITIALIZED; }
-extern "C" MH_STATUS WINAPI MH_RemoveHook(LPVOID) { return MH_ERROR_NOT_INITIALIZED; }
-
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "steam_test:%d: %s\n", __LINE__, #x); return 1; } } while (false)
 
 namespace radio {

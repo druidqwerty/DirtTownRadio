@@ -4,7 +4,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <MinHook.h>
 #include <charconv>
 #include <cstring>
 #include <cwchar>
@@ -399,16 +398,34 @@ bool steam_install() {
         {"SteamAPI_ISteamNetworkingSockets_CloseConnection", reinterpret_cast<void*>(closeHook), &origClose, nullptr},
         {"SteamAPI_ISteamNetworkingSockets_CloseListenSocket", reinterpret_cast<void*>(stopHook), &origStop, nullptr}
     };
-    unsigned made = 0;
-    for (auto& hook : hooks) {
-        void* trampoline = nullptr;
-        if (!load(m, hook.name, hook.target) || MH_CreateHook(hook.target, hook.detour, &trampoline) != MH_OK) {
-            while (made) MH_RemoveHook(hooks[--made].target);
-            return false;
-        }
-        std::memcpy(hook.original, &trampoline, sizeof(trampoline));
-        ++made;
+    // Steam's flat exports are folded together (e.g. AcceptConnection shares an
+    // address with GetCurrentGameLanguage). Never detour these shared functions.
+    // The supported game's five *named* imports have distinct adjacent slots.
+    auto* image = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+    auto** slots = reinterpret_cast<void**>(image + 0x220fe68);
+    auto* names = reinterpret_cast<const uint64_t*>(image + 0x220e7d0);
+    for (size_t i = 0; i < _countof(hooks); ++i) {
+        auto& h = hooks[i];
+        if (!names[i] || names[i] > 0x224f000 - 128 ||
+            std::memcmp(image + names[i] + 2, h.name, std::strlen(h.name) + 1) != 0 ||
+            !load(m, h.name, h.target) || slots[i] != h.target) return false;
+        std::memcpy(h.original, &h.target, sizeof(h.target));
     }
+    DWORD page = 0, ignored = 0;
+    constexpr size_t span = _countof(hooks) * sizeof(void*);
+    if (!VirtualProtect(slots, span, PAGE_READWRITE, &page)) return false;
+    size_t done = 0;
+    for (; done < _countof(hooks); ++done) {
+        auto& h = hooks[done];
+        if (InterlockedCompareExchangePointer(&slots[done], h.detour, h.target) != h.target) break;
+    }
+    if (done != _countof(hooks)) {
+        while (done > 0) {
+            --done;
+            InterlockedCompareExchangePointer(&slots[done], hooks[done].target, hooks[done].detour);
+        }
+    }
+    if (!VirtualProtect(slots, span, page, &ignored) || !done) return false;
     installed = true;
     return true;
 }
