@@ -1,0 +1,150 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace DirtRadio;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main()
+    {
+        using var singleton=new Mutex(true,@"Local\DirtTownRadio.Player.v1",out bool first);
+        if(!first) return;
+        ApplicationConfiguration.Initialize();
+        Application.Run(new ConsoleWindow());
+    }
+}
+
+internal sealed class ConsoleWindow : Form
+{
+    private static readonly Color Coal=Color.FromArgb(25,29,32), PanelInk=Color.FromArgb(39,45,49),
+        Accent=Color.FromArgb(255,192,63), Dim=Color.FromArgb(188,199,205), Paper=Color.FromArgb(244,246,245);
+    private static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DirtTownRadio");
+    private static readonly string UserVolume=Path.Combine(Folder,"volume.txt");
+    private readonly Radio radio=new();
+    private readonly CancellationTokenSource stop=new();
+    private readonly System.Windows.Forms.Timer pulse=new(){ Interval=75 };
+    private readonly CheckBox consent;
+    private readonly Label track,state,mode,level,quality;
+    private readonly Button arm,mute,pause,next,apply;
+    private readonly TrackBar slider;
+    private Task? worker;
+    private bool closing,done,qualityBusy;
+    private int lastKeys;
+    private long saveAfter;
+
+    public ConsoleWindow()
+    {
+        Text="Dirt Town Radio  /  Яндекс Музыка";
+        SuspendLayout();
+        ClientSize=new Size(530,585); FormBorderStyle=FormBorderStyle.FixedSingle;
+        StartPosition=FormStartPosition.CenterScreen; MaximizeBox=false;
+        BackColor=Coal; ForeColor=Paper; Font=new Font("Segoe UI",10);
+        int initial=35;
+        try { if(File.Exists(UserVolume) && int.TryParse(File.ReadAllText(UserVolume),out int v)) initial=Math.Clamp(v,0,100); }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException) { }
+        radio.Volume=initial;
+        Caption("DIRT TOWN   /   RADIO",24,15,300,32,14,Accent,true);
+        Caption("ЯНДЕКС МУЗЫКА",335,19,170,25,9,Dim,true,ContentAlignment.MiddleRight);
+        var face=new Panel {BackColor=PanelInk,Bounds=new Rectangle(24,58,482,118)}; Controls.Add(face);
+        mode=Caption("ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ",16,10,450,22,9,Accent,true,parent:face);
+        track=Caption("Яндекс Музыка",14,35,452,36,15,Paper,true,parent:face);
+        state=Caption("Радио отключено",16,72,450,42,9,Dim,parent:face);
+        Caption("Громкость",24,188,185,26,11,Paper,true);
+        level=Caption(initial+" %",355,188,151,26,11,Accent,true,ContentAlignment.MiddleRight);
+        slider=new TrackBar {Minimum=0,Maximum=100,Value=initial,SmallChange=5,LargeChange=10,TickFrequency=5,
+            TickStyle=TickStyle.None,AutoSize=false,Bounds=new Rectangle(18,219,495,34),AccessibleName="Громкость радио"};
+        slider.ValueChanged+=(_,_)=>{radio.Volume=slider.Value;level.Text=slider.Value+" %";saveAfter=Environment.TickCount64+400;};
+        Controls.Add(slider);
+        mute=ActionButton("Без звука",24,257,150,()=>radio.Mute());
+        pause=ActionButton("Пауза эфира",190,257,150,()=>radio.Toggle());
+        next=ActionButton("Следующий",356,257,150,()=>radio.Next());
+        Caption("В игре: Ctrl + ↑ / ↓  громкость     Ctrl + M  звук     Ctrl + →  трек",24,301,482,23,9,Dim);
+        apply=ActionButton("Превосходное",24,340,150,()=>SetQuality());
+        quality=Caption("Качество Яндекс Музыки.\nВыберите до загрузки плейлиста.",188,324,318,76,9,Dim);
+        Caption("Все игроки: выберите один скачанный плейлист, отключите перемешивание и включите офлайн-режим в плеере.",24,408,482,53,10,Paper);
+        consent=new CheckBox { Bounds=new Rectangle(25,464,475,49), ForeColor=Dim, Font=new Font("Segoe UI",9.5f),
+            Text="Разрешаю управлять моей офлайн-очередью Яндекс Музыки и громкостью плеера до отключения радио." };
+        Controls.Add(consent);
+        arm=ActionButton("Подключить радио",24,527,482,()=>{
+            if(radio.Enabled) {radio.Disable();consent.Checked=false;}
+            else if(consent.Checked) {SetQuality(); radio.Arm();}
+        },true);
+        consent.CheckedChanged+=(_,_)=>RefreshPanel();
+        pulse.Tick+=(_,_)=>{Hotkeys();RefreshPanel();if(saveAfter>0 && Environment.TickCount64>=saveAfter)SaveLevel();};
+        RefreshPanel();
+        Shown+=(_,_)=>{worker=Task.Run(()=>radio.Run(stop.Token));pulse.Start();};
+        FormClosing+=Shutdown;
+        AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
+        ResumeLayout(true);
+    }
+    private async void SetQuality()
+    {
+        if(qualityBusy) return;
+        qualityBusy=true; apply.Enabled=false; quality.Text="Проверяю выбор в плеере…";
+        var result=await Task.Run(Quality.SelectSuperb);
+        if(!closing) {quality.Text=result;qualityBusy=false;apply.Enabled=true;}
+    }
+    private void SaveLevel()
+    {
+        try {
+            Directory.CreateDirectory(Folder);
+            File.WriteAllText(UserVolume+".tmp",radio.Volume.ToString());
+            File.Move(UserVolume+".tmp",UserVolume,true);
+        } catch(Exception e) when(e is IOException or UnauthorizedAccessException) { level.Text=radio.Volume+" % • не сохранено"; }
+        saveAfter=0;
+    }
+    private async void Shutdown(object? sender,FormClosingEventArgs e)
+    {
+        if(done) return;
+        e.Cancel=true;
+        if(closing) return;
+        closing=true; Enabled=false; pulse.Stop(); if(saveAfter!=0) SaveLevel();
+        radio.Disable(); stop.Cancel();
+        if(worker!=null) await worker;
+        done=true; BeginInvoke(new Action(Close));
+    }
+    private void RefreshPanel()
+    {
+        bool on=radio.Enabled;
+        consent.Enabled=!on; arm.Enabled=on || consent.Checked;
+        arm.Text=on?"Отключить радио":"Подключить радио";
+        pause.Enabled=next.Enabled=on && radio.IsHost;
+        pause.Text=radio.Paused?"Продолжить":"Пауза эфира";
+        mute.Text=radio.Muted?"Вернуть звук":"Без звука";
+        mode.Text=radio.Info.Length==0?"ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ":radio.Info.ToUpperInvariant();
+        track.Text=radio.Title; state.Text=radio.Status;
+    }
+    private Label Caption(string text,int x,int y,int w,int h,float size,Color color,bool bold=false,
+        ContentAlignment align=ContentAlignment.MiddleLeft,Control? parent=null)
+    {
+        var label=new Label{Text=text,Bounds=new Rectangle(x,y,w,h),Font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular),
+            TextAlign=align,ForeColor=color,UseMnemonic=false,AutoEllipsis=true};
+        (parent??this).Controls.Add(label); return label;
+    }
+    private Button ActionButton(string text,int x,int y,int width,Action action,bool main=false)
+    {
+        var b=new Button{Bounds=new Rectangle(x,y,width,38),FlatStyle=FlatStyle.Flat,Text=text,
+            Font=new Font("Segoe UI",10,FontStyle.Bold),BackColor=main?Accent:PanelInk,ForeColor=main?Coal:Paper,Cursor=Cursors.Hand};
+        b.FlatAppearance.BorderSize=0; b.Click+=(_,_)=>action(); Controls.Add(b); return b;
+    }
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    private void Hotkeys()
+    {
+        int keys=0;
+        if(radio.Enabled && GetWindowThreadProcessId(GetForegroundWindow(),out int pid)!=0 && pid!=0 && pid==radio.GamePid && GetAsyncKeyState(17)<0) {
+            keys=(GetAsyncKeyState(38)<0?1:0)|(GetAsyncKeyState(40)<0?2:0)|(GetAsyncKeyState('M')<0?4:0)|(GetAsyncKeyState(39)<0?8:0);
+        }
+        int fresh=keys&~lastKeys;lastKeys=keys;
+        if((fresh&1)!=0) slider.Value=Math.Min(100,slider.Value+5);
+        if((fresh&2)!=0) slider.Value=Math.Max(0,slider.Value-5);
+        if((fresh&4)!=0) radio.Mute(); if((fresh&8)!=0) radio.Next();
+    }
+}

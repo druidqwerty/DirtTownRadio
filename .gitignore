@@ -1,0 +1,12 @@
+.lab/
+build*/
+dist/
+**/bin/
+**/obj/
+*.user
+.vs/
+MODLOG.md
+MODDING_PLAN.md
+*.log
+*.ini
+*.pdb

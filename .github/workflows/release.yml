@@ -1,0 +1,59 @@
+name: Build, test and attest radio preview
+on:
+  push:
+    tags: ['v*-preview.*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build and run the native seat, protocol and Steam tests
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          cmake -B build -A x64
+          cmake --build build --config Release --parallel 4
+          ctest --test-dir build -C Release --output-on-failure -V
+      - name: Build the remote and run silent player checks
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          dotnet publish Player/DirtRadio.csproj -c Release -o build/player -warnaserror
+          dotnet run -c Release --project tests/PlayerChecks.csproj
+      - name: Package and verify every ZIP entry
+        run: |
+          $tag=if ($env:GITHUB_REF_TYPE -eq 'tag') {$env:GITHUB_REF_NAME} else {'v0.1.0-preview.1'}
+          ./tools/package.ps1 -Tag $tag
+      - name: Attest package and both binaries
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.zip
+            build/Release/WINMM.dll
+            build/player/DirtRadio.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DirtTownRadio-win64
+          path: dist/*
+      - name: Publish an explicitly experimental build
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag=$env:GITHUB_REF_NAME
+          gh release create $tag "dist/DirtTownRadio-$tag-win64.zip" dist/SHA256SUMS.txt --verify-tag --prerelease --title "Dirt Town Radio $tag" --notes-file docs/RELEASE.md
