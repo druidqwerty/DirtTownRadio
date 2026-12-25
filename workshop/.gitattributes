@@ -1,0 +1,2 @@
+# Keep the exact published files and license bytes for the SHA-256 manifest.
+content/* -text
