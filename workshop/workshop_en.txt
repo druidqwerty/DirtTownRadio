@@ -1,0 +1,40 @@
+title=Dirt Town Radio — Yandex Music Co-op [Preview • Manual Install]
+visibility=public
+description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/818587e5e8c8644a09066f96d69e5f2dd7f8bd3a/docs/banner.png[/img][/url]
+description=Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [url=https://boosty.to/lrgpp]support on Boosty[/url].
+description=
+description=[h1]One song, even in different trucks[/h1]
+description=The host picks a track in Yandex Music. Drivers and passengers tune into the same point in the song when they climb aboard. Step out and your radio goes quiet. Your volume is yours alone.
+description=
+description=[b]No shared playlist or downloaded songs required.[/b] Everyone signs in to their own Yandex Music library and needs access to the track. No music, passwords or account data are sent to other players.
+description=
+description=[b]v0.2.0-preview.1 • Windows x64 • solo and private co-op[/b]
+description=This is a test release. Automated checks passed, but actual playback and a two-PC drive have not been verified. Joining a song may take a few seconds. If the web player blocks autoplay, click Listen on the displayed track once.
+description=
+description=[h2]Install on every PC[/h2]
+description=[b]Subscribing downloads the files. It does not install the radio automatically.[/b]
+description=[olist]
+description=[*]Use Dirt Town 0.2.0 (778e4f870e24) on [b]staging4[/b] in Steam → Properties → Betas. You also need .NET 8 Desktop Runtime x64 and WebView2 Runtime.
+description=[*]Subscribe, wait for Steam to finish, then close Dirt Town. Open [b]steamapps\workshop\content\5275590\3862616563[/b] in the same Steam library as the game.
+description=[*]Copy [b]WINMM.dll[/b] next to [b]dirttown.exe[/b]. Never overwrite another mod's DLL. Leave Mod Economy's VERSION.dll alone.
+description=[*]Start Dirt Town and run [b]DirtRadio.exe[/b] from the Workshop folder. Click [b]Открыть Яндекс Музыку[/b], sign in on the official site, authorize the remote and click [b]Подключить радио[/b]. Only the host chooses music in this window. Minimize it instead of closing it.
+description=[/olist]
+description=The remote is in Russian. It requests Superb quality; if not confirmed, select it in the player's sound settings. The separate desktop app isn't required. Everyone needs this version of both files; the original preview is incompatible.
+description=
+description=[h2]In the cab[/h2]
+description=[list]
+description=[*][b]Ctrl + ↑ / ↓[/b] — change your volume by 5%. Default: 35%.
+description=[*][b]Ctrl + M[/b] — mute just your radio.
+description=[*][b]Ctrl + →[/b] — next song, host only. Pause the station from the remote.
+description=[/list]
+description=If the host gets out while guests are driving, the host's dedicated player keeps time silently.
+description=
+description=[b]Save-Guard:[/b] No save conversion or save writes. Back up your profile first. To remove the mod from an existing game, close the remote and game, remove only the copy of WINMM.dll you installed and unsubscribe. Unsubscribing alone does not remove that copy. On shared PCs sign out of the radio window before closing it.
+description=
+description=The native loader may trigger heuristic warnings. Check the [url=https://www.virustotal.com/gui/file/bded634246740928d69bbf4f1b0fdf09a189e159861e5240ea944d07d1cf25db]DLL hash on VirusTotal[/url] and compare SHA256SUMS.txt. Do not disable protection. The cover is an AI illustration, not an in-game screenshot. Independent project, not affiliated with Yandex or Skyturns.
+description=
+description=[h2]My mods • Dirt Town[/h2]
+description=[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526]Mod Economy[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240]G 350 d Station Wagon 4.5[/url]
+description=
+description=[url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.2.0-preview.1]GitHub — verified build, source and setup[/url]
+description=© 2026 druidqwerty. Code: MIT. MinHook and WebView2: respective licenses.
