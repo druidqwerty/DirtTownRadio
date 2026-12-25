@@ -15,7 +15,9 @@ using Id = uint64_t;
 using Handle = uint32_t;
 using Text = std::string_view;
 constexpr int channel = 0x44545232; // DTR2, separate from DTR1 and the game's socket lanes.
-constexpr int reliable = 8, connected = 3, ok = 1, maxBytes = 64;
+// k_nSteamNetworkingSend_Reliable | k_nSteamNetworkingSend_AutoRestartBrokenSession
+constexpr int reliable = 8 | 32;
+constexpr int connected = 3, ok = 1, maxBytes = 64;
 constexpr unsigned capacity = 64;
 
 // Public flat Steamworks 1.59 ABI on Win64. Keep the unused tails opaque; no
@@ -206,7 +208,7 @@ struct Admission {
         } else if (role == Role::Host && consume(t, "player ")) {
             if (t == "-1 left") reconcile();
             else if (number(t, player) && player < 64) {
-                if (consume(t, " joined,")) players |= Id{1} << player;
+                if (consume(t, " joined,") || consume(t, "'s reconnect agreed on ")) players |= Id{1} << player;
                 else if (t == " left") players &= ~(Id{1} << player);
                 else return;
                 reconcile();

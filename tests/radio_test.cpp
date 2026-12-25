@@ -123,4 +123,127 @@ void asymmetricTests() {
         CHECK(!guest.request(1,1611,true,p)); // Broken transport does not cause a busy retry loop.
     }
 }
-int main(){seatTests();airTests();mediaTests();asymmetricTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}
+namespace radio {
+namespace {
+struct BusPacket { uint64_t from{}, to{}; Wire wire{}; };
+uint64_t busSender = 0;
+std::vector<BusPacket> busQueue;
+}
+bool steam_send(uint64_t user, const void* data, int bytes) {
+    Wire w{};
+    if (!data || bytes != static_cast<int>(sizeof(w))) return false;
+    std::memcpy(&w, data, sizeof(w));
+    busQueue.push_back({busSender, user, w});
+    return true;
+}
+void steam_receive() {}
+}
+void multiCarTests() {
+    constexpr uint64_t hostId = 100, guest1Id = 101, guest2Id = 102;
+    Session hostSession{}, guest1Session{}, guest2Session{};
+    Lane hostMedia{};
+    hostMedia.magic = Magic;
+    hostMedia.role = static_cast<uint32_t>(Role::Host);
+    hostMedia.track = 9001;
+    hostMedia.album = 77;
+    hostMedia.duration = 180000;
+    hostMedia.position = 30000;
+    hostMedia.stamp = 500000;
+    hostMedia.flags = Enabled | Playing;
+
+    hostSession.begin(true, true, Role::Host, hostId);
+    guest1Session.begin(true, true, Role::Guest, hostId);
+    guest2Session.begin(true, true, Role::Guest, hostId);
+
+    auto flushToHost = [&](Tick hostNow) {
+        std::vector<BusPacket> pending;
+        pending.swap(busQueue);
+        busSender = hostId;
+        for (const auto& pkt : pending) {
+            CHECK(pkt.to == hostId);
+            hostSession.packet(pkt.from, pkt.wire, hostNow, hostMedia);
+        }
+    };
+    auto flushToGuests = [&](Tick g1Now, Tick g2Now) {
+        std::vector<BusPacket> pending;
+        pending.swap(busQueue);
+        for (const auto& pkt : pending) {
+            CHECK(pkt.from == hostId);
+            if (pkt.to == guest1Id) guest1Session.packet(hostId, pkt.wire, g1Now, Lane{});
+            else if (pkt.to == guest2Id) guest2Session.packet(hostId, pkt.wire, g2Now, Lane{});
+            else CHECK(false);
+        }
+    };
+
+    // 1. Host in Car A, Guest 1 in Car B, Guest 2 in Car C -> same track/album and synced position.
+    busQueue.clear();
+    busSender = guest1Id;
+    (void)guest1Session.project(true, 10000);
+    busSender = guest2Id;
+    (void)guest2Session.project(true, 25000);
+    CHECK(busQueue.size() == 2);
+    flushToHost(500040);
+    CHECK(busQueue.size() == 2);
+    Lane hostLane = hostSession.project(true, 500040);
+    CHECK((hostLane.flags & Inside) != 0 && (hostLane.flags & Audience) != 0);
+    flushToGuests(10080, 25080);
+    busSender = guest1Id;
+    Lane g1 = guest1Session.project(true, 10100);
+    busSender = guest2Id;
+    Lane g2 = guest2Session.project(true, 25100);
+    CHECK(g1.track == 9001 && g1.album == 77 && g1.position == 30100 && (g1.flags & (Inside | Enabled | Playing)) == (Inside | Enabled | Playing));
+    CHECK(g2.track == 9001 && g2.album == 77 && g2.position == 30100 && g2.position == g1.position && (g2.flags & (Inside | Enabled | Playing)) == (Inside | Enabled | Playing));
+
+    // 2. Host exits Car A on foot -> Audience stays active and both guests keep listening.
+    hostMedia.stamp = 500600;
+    hostMedia.position = 30600;
+    busQueue.clear();
+    busSender = guest1Id;
+    (void)guest1Session.project(true, 10600);
+    busSender = guest2Id;
+    (void)guest2Session.project(true, 25600);
+    CHECK(busQueue.size() == 2);
+    flushToHost(500640);
+    CHECK(busQueue.size() == 2);
+    hostLane = hostSession.project(false, 500640);
+    CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) != 0);
+    flushToGuests(10680, 25680);
+    busSender = guest1Id;
+    g1 = guest1Session.project(true, 10700);
+    busSender = guest2Id;
+    g2 = guest2Session.project(true, 25700);
+    CHECK(g1.track == 9001 && g1.album == 77 && g1.position == 30700 && (g1.flags & Playing) != 0);
+    CHECK(g2.track == 9001 && g2.album == 77 && g2.position == 30700 && (g2.flags & Playing) != 0);
+
+    // 3. Guest 1 exits Car B -> Guest 1 goes silent, Guest 2 in Car C keeps listening, Audience stays active.
+    hostMedia.stamp = 501200;
+    hostMedia.position = 31200;
+    busQueue.clear();
+    busSender = guest1Id;
+    g1 = guest1Session.project(false, 11200);
+    CHECK(g1.track == 0 && g1.album == 0 && (g1.flags & (Inside | Enabled | Playing)) == 0);
+    busSender = guest2Id;
+    (void)guest2Session.project(true, 26200);
+    CHECK(busQueue.size() == 2);
+    flushToHost(501240);
+    CHECK(busQueue.size() == 2);
+    hostLane = hostSession.project(false, 501240);
+    CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) != 0);
+    flushToGuests(11280, 26280);
+    busSender = guest1Id;
+    g1 = guest1Session.project(false, 11300);
+    busSender = guest2Id;
+    g2 = guest2Session.project(true, 26300);
+    CHECK(g1.track == 0 && g1.album == 0 && (g1.flags & (Inside | Enabled | Playing)) == 0);
+    CHECK(g2.track == 9001 && g2.album == 77 && g2.position == 31300 && (g2.flags & (Inside | Enabled | Playing)) == (Inside | Enabled | Playing));
+
+    // 4. Guest 2 exits Car C as well -> Audience clears and Guest 2 goes silent.
+    busQueue.clear();
+    busSender = guest2Id;
+    g2 = guest2Session.project(false, 26800);
+    CHECK(g2.track == 0 && (g2.flags & (Inside | Enabled | Playing)) == 0);
+    flushToHost(501840);
+    hostLane = hostSession.project(false, 501840);
+    CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) == 0);
+}
+int main(){seatTests();airTests();mediaTests();asymmetricTests();multiCarTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}

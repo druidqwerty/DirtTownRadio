@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -22,11 +23,13 @@ internal readonly record struct Frame(long Stamp, Role Role, uint Flags, ulong S
 internal sealed class Bridge : IDisposable
 {
     internal const uint Magic=0x32525444;
+    private readonly int preferredPid;
     private MemoryMappedFile? map;
     private MemoryMappedViewAccessor? io;
     private Process? game;
     private long nextScan;
     private int serial;
+    public Bridge(int preferredPid=0) => this.preferredPid=preferredPid>0?preferredPid:0;
     public int Pid => game?.Id ?? 0;
     public bool Exited => game?.HasExited==true;
 
@@ -34,6 +37,18 @@ internal sealed class Bridge : IDisposable
     {
         if(game!=null || now<nextScan) return;
         nextScan=now+1200;
+        if(preferredPid>0) {
+            Process? target=null;
+            try {
+                target=Process.GetProcessById(preferredPid);
+                if(target.HasExited || !string.Equals(target.ProcessName,"dirttown",StringComparison.OrdinalIgnoreCase)) return;
+                map=MemoryMappedFile.OpenExisting(@"Local\DirtTownRadio.v2."+preferredPid,MemoryMappedFileRights.ReadWrite);
+                io=map.CreateViewAccessor(0,128,MemoryMappedFileAccess.ReadWrite);
+                game=target;
+            } catch (Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or Win32Exception) { Dispose(); }
+            finally { if(target!=null && target!=game) target.Dispose(); }
+            return;
+        }
         var list=Process.GetProcessesByName("dirttown");
         try {
             if(list.Length!=1) return;

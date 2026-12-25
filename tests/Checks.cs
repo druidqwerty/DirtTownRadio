@@ -1,7 +1,9 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 namespace DirtRadio;
 
@@ -109,19 +111,114 @@ internal static class Checks
         Assert(!Track.Ids(0,1) && !Track.Ids(1,ulong.MaxValue) && !Track.Ids(1000000000000,2));
         var radio=new Radio{Volume=-1};Assert(radio.Volume==0);radio.Volume=120;Assert(radio.Volume==100);
         radio.Mute(); radio.Arm();Assert(radio.Muted && radio.Volume==100 && !radio.Enabled);
-        if(args.Length==1) {
-            ApplicationConfiguration.Initialize();
-            if(args[0]=="--web-fixture") {WebFixture.Run();return;}
-            using var form=new ConsoleWindow();
+        var hostRadio=new Radio(12345);Assert(hostRadio.Volume==0 && !hostRadio.Enabled);
+
+        // Multi-car: host on foot with Listeners=true relays silently; guest 2 in another car hears the stream.
+        var hostOnFoot=new Frame(20000,Role.Host,8,0,0,0,0,0);
+        var hostTrack=new Track(901,77,30000,180000,true,"MultiCar");
+        var hostTuner=new Tuner();
+        var hostGate=new Mixer();
+        Assert(hostOnFoot.NeedsHost && !hostOnFoot.Seated && hostOnFoot.Listeners);
+        Assert(hostTuner.Decide(hostOnFoot,hostTrack,20000).Command==Command.Quiet);
+        Assert(hostTuner.Decide(hostOnFoot,hostTrack with{Position=30120},20120).Command==Command.Relay);
+        hostGate.Grant(101,1,hostOnFoot,hostTrack with{Position=30120},40,20120);
+        Assert(!hostGate.CanHear(101,1,hostOnFoot,20150,40,true,false,false));
+        var guest2Frame=new Frame(20120,Role.Guest,7,901,30120,180000,45,77);
+        var guest2Tuner=new Tuner();
+        var guest2Gate=new Mixer();
+        Assert(guest2Tuner.Decide(guest2Frame,hostTrack with{Position=30120},20120).Command==Command.Quiet);
+        Assert(guest2Tuner.Decide(guest2Frame,hostTrack with{Position=30220},20220).Command==Command.Quiet);
+        Assert(guest2Tuner.Decide(guest2Frame,hostTrack with{Position=30320},20320).Command==Command.Listen);
+        guest2Gate.Grant(202,1,guest2Frame,hostTrack with{Position=30320},40,20320);
+        Assert(guest2Gate.CanHear(202,1,guest2Frame,20360,40,true,false,false));
+        Assert(!guest2Gate.CanHear(202,1,guest2Frame with{Flags=3},20360,40,true,false,false));
+        Assert(hostTuner.Decide(hostOnFoot with{Flags=0,Stamp=20300},hostTrack with{Position=30300},20300).Command==Command.Pause);
+
+        // LaunchOptions.Parse checks
+        Assert(LaunchOptions.Parse([])==new LaunchOptions(false,0));
+        Assert(LaunchOptions.Parse(["--autostart","--pid","12345"])==new LaunchOptions(true,12345));
+        Assert(LaunchOptions.Parse(["--AUTOSTART","--PID","777"])==new LaunchOptions(true,777));
+        Assert(LaunchOptions.Parse(["--pid","-5"])==new LaunchOptions(false,0));
+        Assert(LaunchOptions.Parse(["--pid","0"])==new LaunchOptions(false,0));
+        Assert(LaunchOptions.Parse(["--pid","abc"])==new LaunchOptions(false,0));
+        Assert(LaunchOptions.Parse(["--autostart","--pid"])==new LaunchOptions(true,0));
+        Assert(LaunchOptions.Parse(["--extra","x","--pid","4242","--autostart","--other"])==new LaunchOptions(true,4242));
+        Assert(LaunchOptions.Parse(["--pid","--autostart"])==new LaunchOptions(true,0));
+
+        // RadioSettings checks in isolated temp directory
+        var settingsDir=Path.Combine(Path.GetTempPath(),"DirtRadio-Settings-"+Guid.NewGuid().ToString("N"));
+        try {
+            Assert(RadioSettings.LoadAutoStart(settingsDir));
+            RadioSettings.SaveAutoStart(settingsDir,false);
+            Assert(!RadioSettings.LoadAutoStart(settingsDir));
+            Assert(File.ReadAllBytes(Path.Combine(settingsDir,"autostart.txt")).SequenceEqual(new byte[]{(byte)'0'}));
+            RadioSettings.SaveAutoStart(settingsDir,true);
+            Assert(RadioSettings.LoadAutoStart(settingsDir));
+            Assert(File.ReadAllBytes(Path.Combine(settingsDir,"autostart.txt")).SequenceEqual(new byte[]{(byte)'1'}));
+            File.WriteAllText(Path.Combine(settingsDir,"autostart.txt"),"  0\r\n");
+            Assert(!RadioSettings.LoadAutoStart(settingsDir));
+
+            var playerPathFile=Path.Combine(settingsDir,"player_path.txt");
+            RadioSettings.SavePlayerPath(settingsDir,null);
+            RadioSettings.SavePlayerPath(settingsDir,"");
+            RadioSettings.SavePlayerPath(settingsDir,"DirtRadio.exe");
+            RadioSettings.SavePlayerPath(settingsDir,@"C:\Games\Dirt Town\PlayerChecks.exe");
+            Assert(!File.Exists(playerPathFile));
+
+            var exePath=@"C:\Games\Dirt Town\DirtRadio.exe";
+            RadioSettings.SavePlayerPath(settingsDir,exePath);
+            Assert(File.Exists(playerPathFile));
+            Assert(File.ReadAllBytes(playerPathFile).SequenceEqual(Encoding.UTF8.GetBytes(exePath)));
+            var stamp=new DateTime(2025,1,1,0,0,0,DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(playerPathFile,stamp);
+            RadioSettings.SavePlayerPath(settingsDir,exePath);
+            Assert(File.GetLastWriteTimeUtc(playerPathFile)==stamp);
+            var movedPath=@"D:\Steam\Dirt Town\DirtRadio.exe";
+            RadioSettings.SavePlayerPath(settingsDir,movedPath);
+            Assert(File.ReadAllText(playerPathFile)==movedPath);
+        } finally {
+            if(Directory.Exists(settingsDir)) Directory.Delete(settingsDir,true);
+        }
+
+        ApplicationConfiguration.Initialize();
+        if(args.Length==1 && args[0]=="--web-fixture") {WebFixture.Run();return;}
+        var uiDir=Path.Combine(Path.GetTempPath(),"DirtRadio-UI-"+Guid.NewGuid().ToString("N"));
+        try {
+            using(var defaultForm=new ConsoleWindow()) Assert(defaultForm.Controls.OfType<CheckBox>().Count()==2);
+            using var form=new ConsoleWindow(settingsFolder:uiDir);
             static void Realize(Control c) { _=c.Handle; foreach(Control child in c.Controls) Realize(child); }
             Realize(form);form.PerformAutoScale();form.PerformLayout();
-            using var bmp=new Bitmap(form.Width,form.Height);form.DrawToBitmap(bmp,new Rectangle(Point.Empty,form.Size));
-            bmp.Save(args[0],System.Drawing.Imaging.ImageFormat.Png);
-            var check=form.Controls.OfType<CheckBox>().Single();
+            if(args.Length==1) {
+                using var bmp=new Bitmap(form.Width,form.Height);form.DrawToBitmap(bmp,new Rectangle(Point.Empty,form.Size));
+                bmp.Save(args[0],System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var checks=form.Controls.OfType<CheckBox>().ToArray();
+            Assert(checks.Length==2);
+            var consent=checks.Single(c=>(c.AccessibleName??"").Contains("разрешаю"));
+            var autoLaunch=checks.Single(c=>c.AccessibleName=="Запускать пульт вместе с игрой");
+            var autoLabel=form.Controls.OfType<Label>().Single(l=>l.Text=="Запускать пульт вместе с игрой");
             var arm=form.Controls.OfType<Button>().Single(x=>x.Text=="Подключить радио");
-            Assert(!arm.Enabled && !check.Checked);check.Checked=true;Assert(!arm.Enabled && !check.Checked);
+            Assert(!arm.Enabled && !consent.Checked);consent.Checked=true;Assert(!arm.Enabled && !consent.Checked);
+            Assert(autoLaunch.Checked && autoLaunch.Enabled);
+            autoLaunch.Checked=false;Assert(!RadioSettings.LoadAutoStart(uiDir));
+            autoLaunch.Checked=true;Assert(RadioSettings.LoadAutoStart(uiDir));
             var volume=form.Controls.OfType<TrackBar>().Single();volume.Value=81;
             Assert(form.Controls.OfType<Label>().Any(l=>l.Text=="81 %"));
+            var top=form.Controls.Cast<Control>().ToArray();
+            for(int i=0;i<top.Length;++i) {
+                Assert(form.ClientRectangle.Contains(top[i].Bounds));
+                for(int j=i+1;j<top.Length;++j) Assert(!top[i].Bounds.IntersectsWith(top[j].Bounds));
+            }
+            Assert(consent.Bottom<autoLaunch.Top && consent.Bottom<autoLabel.Top);
+            Assert(autoLaunch.Bottom<arm.Top && autoLabel.Bottom<arm.Top);
+            var face=form.Controls.OfType<Panel>().Single();
+            var inner=face.Controls.Cast<Control>().ToArray();
+            for(int i=0;i<inner.Length;++i)
+                for(int j=i+1;j<inner.Length;++j) Assert(!inner[i].Bounds.IntersectsWith(inner[j].Bounds));
+            using var orphanAuto=new ConsoleWindow(new LaunchOptions(true,int.MaxValue),uiDir);
+            Assert(orphanAuto.Controls.OfType<CheckBox>().Count()==2);
+        } finally {
+            if(Directory.Exists(uiDir)) Directory.Delete(uiDir,true);
         }
         Console.WriteLine("PASS: "+total+" player checks, no media");
     }

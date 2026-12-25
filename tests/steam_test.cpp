@@ -35,7 +35,7 @@ void setup() {
     api.send = [](void*, const Identity*, const void* bytes, uint32_t size, int flags, int ch) {
         ++sent;
         if (size==sizeof(Wire)) std::memcpy(&lastSent,bytes,sizeof(Wire));
-        return flags == reliable && ch == 0x44545232 ? ok : 0;
+        return flags == (8 | 32) && ch == 0x44545232 ? ok : 0;
     };
     api.receive = [](void*, int ch, void** batch, int n) {
         if (ch != channel || n < queued) return 0;
@@ -221,6 +221,42 @@ int simulate() {
     CHECK(!(session.project(false,testTick+1).flags&Audience));
     stopHook(&token,7);sync();
     CHECK(steam_role()==Role::Offline && !steam_host());
+
+    // Host-side reconnect: friend drops (end reason), reconnects on a new handle,
+    // and is re-admitted once "player N's reconnect agreed on ..." is logged.
+    static_assert(reliable == (8 | 32));
+    listenHook(&token, 0, 0, nullptr);
+    links[2] = {friendId, connected, 7};
+    acceptHook(&token, 2);
+    feed("net: hosting on Steam as 76561198000000001\nnet: Steam connection 2 sends at up to 1024 KB/s\nnet: player 1 joined, drives nothing\n");
+    sync();
+    CHECK(steam_role() == Role::Host && roster.count == 1 && steam_send(friendId, &token, 4));
+    feed("net: Steam connection 2 closed by the peer, end reason 5003: Timed out\n");
+    closeHook(&token, 2, 0, nullptr, false);
+    sync();
+    CHECK(steam_role() == Role::Host && roster.count == 0 && !steam_send(friendId, &token, 4));
+    links[5] = {friendId, connected, 7};
+    acceptHook(&token, 5);
+    feed("net: Steam connection 5 sends at up to 1024 KB/s\n");
+    sync();
+    CHECK(steam_role() == Role::Host && roster.count == 0 && !steam_send(friendId, &token, 4));
+    feed("net: player 1's reconnect agreed on 5 of 5 block(s) after 0.42 s\n");
+    sync();
+    CHECK(steam_role() == Role::Host && roster.count == 1 && roster.peers[0].handle == 5 && steam_send(friendId, &token, 4));
+    testTick += 50;
+    media.stamp = testTick;
+    Wire reconnPing{};
+    reconnPing.flags = Inside;
+    reconnPing.echo = 900000;
+    enqueue(friendId, reconnPing);
+    session.begin(true, true, steam_role(), steam_host());
+    lane = session.project(false, testTick);
+    CHECK(queued == 0 && (lane.flags & Audience) && !(lane.flags & Inside));
+    CHECK(lastSent.echo == reconnPing.echo && lastSent.track == 777 && lastSent.album == 888);
+    closeHook(&token, 5, 0, nullptr, false);
+    stopHook(&token, 7);
+    sync();
+    CHECK(steam_role() == Role::Offline && !steam_host());
     std::puts("Steam lifecycle, roles, reconnects, first ping, v2 transport: PASS");
     return 0;
 }

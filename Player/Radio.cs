@@ -6,9 +6,10 @@ namespace DirtRadio;
 
 internal sealed class Radio
 {
-    private readonly Bridge bridge=new();
+    private readonly Bridge bridge;
     private readonly Mixer mixer=new();
     private Tuner tuner=new();
+    public Radio(int preferredPid=0) => bridge=new Bridge(preferredPid);
     private Yandex? player;
     private long heartbeat,nextRead,nextAttempt;
     private int boundPid,volume,serial;

@@ -40,7 +40,8 @@ internal sealed class Yandex : Form
     public async Task InitializeAsync()
     {
         string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DirtTownRadio","Library-v2");
-        var env=await CoreWebView2Environment.CreateAsync(null,profile);
+        var options=new CoreWebView2EnvironmentOptions("--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
+        var env=await CoreWebView2Environment.CreateAsync(null,profile,options);
         if(IsDisposed) return;
         await view.EnsureCoreWebView2Async(env);
         if(IsDisposed) return;

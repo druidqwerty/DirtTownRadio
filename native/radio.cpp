@@ -1,8 +1,10 @@
 #include <windows.h>
 #include <intrin.h>
+#include <atomic>
 #include <cstddef>
 #include <cwchar>
 #include <MinHook.h>
+#include "launcher.hpp"
 #include "seat.hpp"
 #include "steam.hpp"
 #include "sync.hpp"
@@ -15,6 +17,7 @@ Lane *shared;
 Session session;
 Lane media;
 bool online;
+std::atomic<bool> firstFrame{false};
 
 bool supported() {
     wchar_t path[MAX_PATH]{};
@@ -64,8 +67,13 @@ __declspec(noinline) void draw() {
     const auto caller=reinterpret_cast<Addr>(_ReturnAddress())-image;
     const auto rsp=reinterpret_cast<Addr>(_AddressOfReturnAddress())+sizeof(Addr);
     try {
-        if (caller==0x95bb8b) frame(true,readSeat(rsp));
-        else if (caller==0x92a123 || caller==0x9a7613 || caller==0x9bfdc5) frame(false,false);
+        if (caller==0x95bb8b) {
+            frame(true,readSeat(rsp));
+            firstFrame.store(true,std::memory_order_release);
+        } else if (caller==0x92a123 || caller==0x9a7613 || caller==0x9bfdc5) {
+            frame(false,false);
+            firstFrame.store(true,std::memory_order_release);
+        }
         // An additional render pass for attachments is not a game-state change.
     } catch (...) { publish(Lane{}); }
     render();
@@ -89,6 +97,8 @@ DWORD WINAPI boot(void*) {
     online=steam_install();
     if (!online || MH_EnableHook(MH_ALL_HOOKS)!=MH_OK) { OutputDebugStringW(L"DirtTownRadio: adapter unavailable"); return 0; }
     OutputDebugStringW(L"DirtTownRadio: ready");
+    for (int i=0; i<1200 && !firstFrame.load(std::memory_order_acquire); ++i) Sleep(100);
+    if (firstFrame.load(std::memory_order_acquire)) launchCompanion(self,GetCurrentProcessId());
     return 0;
 }
 }
