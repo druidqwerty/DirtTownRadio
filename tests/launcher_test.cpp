@@ -62,6 +62,12 @@ void writeFileBytes(const fs::path& p, std::string_view data) {
     CHECK(out.good());
 }
 
+std::string readFileBytes(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    CHECK(in.good());
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
 std::string wideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -261,6 +267,55 @@ void testMutexDetection() {
     CHECK(!radio::companionRunning(uniqueName.c_str()));
 }
 
+void testNativeLog(const TempTree& tmp) {
+    // SteamID64 masking: zero -> "0", non-zero -> "steam:***_XXXX" (only last 4 decimal digits).
+    CHECK(radio::maskSteamId(0) == "0");
+    CHECK(radio::maskSteamId(76561198000000001ULL) == "steam:***_0001");
+    CHECK(radio::maskSteamId(76561198123456789ULL) == "steam:***_6789");
+    CHECK(radio::maskSteamId(42ULL) == "steam:***_0042");
+    CHECK(radio::maskSteamId(76561198000000001ULL).find("76561198") == std::string::npos);
+    CHECK(radio::maskSteamId(76561198123456789ULL).find("7656119812345") == std::string::npos);
+
+    // Safe no-op before initialization and on null message.
+    radio::logClose();
+    radio::logLine("no-op before init");
+    radio::logLine(nullptr);
+
+    const fs::path logAppData = tmp.root / L"nativelog_appdata";
+    CHECK(fs::create_directories(logAppData));
+    const fs::path logFile = logAppData / L"DirtTownRadio" / L"radio_native.log";
+
+    radio::logInit(logAppData.wstring());
+    radio::logLine("WINMM v0.3.0 boot");
+    const std::string peerMsg = "peer=" + radio::maskSteamId(76561198987654321ULL);
+    radio::logLine(peerMsg.c_str());
+    radio::logClose();
+
+    CHECK(fs::exists(logFile));
+    const std::string initial = readFileBytes(logFile);
+    CHECK(initial.rfind("[+", 0) == 0);
+    CHECK(initial.find("ms] WINMM v0.3.0 boot\n") != std::string::npos);
+    CHECK(initial.find("ms] peer=steam:***_4321\n") != std::string::npos);
+    CHECK(initial.find("7656119898765") == std::string::npos);
+
+    // Re-init overwrites (CREATE_ALWAYS) and enforces <= 64 KiB cap without crashing.
+    radio::logInit(logAppData.wstring());
+    const std::string payload(80, 'X');
+    for (int i = 0; i < 1500; ++i) {
+        radio::logLine(payload.c_str());
+    }
+    radio::logClose();
+
+    const std::string capped = readFileBytes(logFile);
+    CHECK(capped.size() > 60000 && capped.size() <= radio::NativeLogMaxBytes);
+    CHECK(capped.size() <= 65536);
+    CHECK(capped.find("WINMM v0.3.0 boot") == std::string::npos);
+
+    // Safe no-op after logClose().
+    radio::logLine("must not be written after close");
+    CHECK(readFileBytes(logFile).size() == capped.size());
+}
+
 } // namespace
 
 int main() {
@@ -269,6 +324,7 @@ int main() {
     testDiscoveryPriorities(tmp);
     testAutoStartConfig(tmp);
     testMutexDetection();
-    std::printf("PASS: %d launcher checks (validation, 3-tier discovery, autostart flags, mutex)\n", checks);
+    testNativeLog(tmp);
+    std::printf("PASS: %d launcher & nativelog checks (validation, 3-tier discovery, autostart flags, mutex, nativelog)\n", checks);
     return 0;
 }

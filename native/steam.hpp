@@ -15,6 +15,7 @@ void steam_frame(bool enabled); // Refresh membership, no packet delivery.
 void steam_receive(); // Drain only after the application has reset changed roles.
 Role steam_role();
 uint64_t steam_host(); // Local ID when hosting; zero if not established.
+uint32_t steam_peer_count(); // Admitted active peers in current roster.
 bool steam_send(uint64_t user, const void* data, int bytes);
 
 // Implemented by the application. The payload is borrowed for this call only.

@@ -1,4 +1,4 @@
-param([string]$Tag='v0.2.1-preview.1')
+param([string]$Tag='v0.3.0-preview.1')
 $ErrorActionPreference='Stop'
 if ($Tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$') { throw 'Expected preview tag' }
 $files=[ordered]@{'WINMM.dll'='build/Release/WINMM.dll'; 'DirtRadio.exe'='build/player/DirtRadio.exe'; 'Install.ps1'='tools/Install.ps1'; 'README.md'='README.md'; 'LICENSE'='LICENSE'; 'MinHook.LICENSE.txt'='third_party/minhook/LICENSE.txt'; 'WebView2.LICENSE.txt'='third_party/WebView2.LICENSE.txt'; 'WebView2.NOTICE.txt'='third_party/WebView2.NOTICE.txt'}

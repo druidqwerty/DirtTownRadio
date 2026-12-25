@@ -10,6 +10,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include "nativelog.hpp"
 
 namespace radio {
 
@@ -231,16 +232,26 @@ inline std::wstring findCompanion(std::wstring_view gameDir, std::wstring_view l
 
 inline bool launchCompanion(HMODULE selfModule, DWORD gamePid) {
     const std::wstring localAppData = detail::getLocalAppData();
-    if (!autoStartEnabled(localAppData)) return false;
-    if (companionRunning()) return false;
+    if (!autoStartEnabled(localAppData)) {
+        logLine("autostart disabled");
+        return false;
+    }
+    if (companionRunning()) {
+        logLine("companion already running");
+        return false;
+    }
 
     wchar_t modPath[1024]{};
     const DWORD modLen = GetModuleFileNameW(selfModule, modPath, static_cast<DWORD>(std::size(modPath)));
-    if (modLen == 0 || modLen >= std::size(modPath)) return false;
+    if (modLen == 0 || modLen >= std::size(modPath)) {
+        logLine("launcher: GetModuleFileNameW failed");
+        return false;
+    }
     const std::wstring gameDir = detail::dirName(std::wstring_view(modPath, modLen));
 
     const std::wstring exe = findCompanion(gameDir, localAppData);
     if (exe.empty()) {
+        logLine("DirtRadio.exe not found");
         OutputDebugStringW(L"DirtTownRadio: DirtRadio.exe not found");
         return false;
     }
@@ -257,10 +268,14 @@ inline bool launchCompanion(HMODULE selfModule, DWORD gamePid) {
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
                         CREATE_NEW_PROCESS_GROUP | CREATE_DEFAULT_ERROR_MODE,
                         nullptr, workDir.empty() ? nullptr : workDir.c_str(), &si, &pi)) {
+        const DWORD err = GetLastError();
+        const std::string msg = "CreateProcessW failed: error " + std::to_string(err);
+        logLine(msg.c_str());
         return false;
     }
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    logLine("launched companion");
     OutputDebugStringW(L"DirtTownRadio: launched companion");
     return true;
 }

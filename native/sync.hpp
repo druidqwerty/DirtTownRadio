@@ -9,6 +9,7 @@
 namespace radio {
 using Tick = uint64_t;
 constexpr uint32_t Magic = 0x32525444; // DTR2, little endian
+constexpr uint32_t AdapterVersion = 0x00030000u; // v0.3.0
 constexpr uint64_t MaxMediaId = 999999999999ULL;
 constexpr uint32_t Enabled=1, Playing=2, Inside=4, Audience=8;
 constexpr uint32_t MaxLength=24*3600*1000;
@@ -26,7 +27,8 @@ struct alignas(64) Lane {
 };
 static_assert(sizeof(Lane)==64 && offsetof(Lane,stamp)==8 && offsetof(Lane,track)==16 &&
               offsetof(Lane,position)==24 && offsetof(Lane,duration)==28 && offsetof(Lane,flags)==32 &&
-              offsetof(Lane,role)==36 && offsetof(Lane,rtt)==40 && offsetof(Lane,album)==48);
+              offsetof(Lane,role)==36 && offsetof(Lane,rtt)==40 && offsetof(Lane,reserved)==44 &&
+              offsetof(Lane,album)==48 && offsetof(Lane,tail)==56);
 struct Wire {
     uint32_t magic=Magic, flags=0;
     Tick echo=0;
@@ -52,9 +54,13 @@ struct Station {
     void forget(uint64_t id) {
         for (auto& u:users) if (u.id==id) u={};
     }
+    uint32_t seatedCount(Tick now) const {
+        uint32_t n = 0;
+        for (const auto& u : users) if (u.seat && fresh(now, u.seen, 1800)) ++n;
+        return n;
+    }
     bool audible(Tick now) const {
-        for (auto& u:users) if (u.seat && fresh(now,u.seen,1800)) return true;
-        return false;
+        return seatedCount(now) > 0;
     }
     bool answer(uint64_t user,const Wire& ping,Tick now,const Lane& media,Wire& out) {
         if (!user || ping.magic!=Magic || !ping.echo || (ping.flags & ~Inside) ||
@@ -157,14 +163,21 @@ struct Session {
             if (station.answer(from,w,now,media,reply) && !steam_send(from,&reply,sizeof(reply))) station.forget(from);
         } else if (role==Role::Guest && host==from) receiver.take(from,w,now);
     }
-    Lane project(bool inside,Tick now) {
-        Lane data{}; data.magic=Magic; data.stamp=now; data.role=static_cast<uint32_t>(role);
-        if (inside) data.flags|=Inside;
-        if (enabled && role==Role::Guest) {
+    Lane project(bool inside, Tick now, uint32_t connectedPeers = 0) {
+        Lane data{};
+        data.magic = Magic;
+        data.stamp = now;
+        data.role = static_cast<uint32_t>(role);
+        data.tail[0] = AdapterVersion;
+        if (inside) data.flags |= Inside;
+        const uint32_t seated = (enabled && role == Role::Host) ? station.seatedCount(now) : 0u;
+        const uint32_t peers = std::min<uint32_t>(connectedPeers, 64u);
+        data.reserved = (seated & 0xFFu) | ((peers & 0xFFu) << 8);
+        if (enabled && role == Role::Guest) {
             Wire ping;
-            if (receiver.request(host,now,inside,ping) && !steam_send(host,&ping,sizeof(ping))) receiver.invalidate();
-            receiver.project(now,data);
-        } else if (enabled && role==Role::Host && station.audible(now)) data.flags|=Audience;
+            if (receiver.request(host, now, inside, ping) && !steam_send(host, &ping, sizeof(ping))) receiver.invalidate();
+            receiver.project(now, data);
+        } else if (seated > 0) data.flags |= Audience;
         return data;
     }
 };

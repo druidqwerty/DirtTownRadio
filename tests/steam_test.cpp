@@ -75,46 +75,46 @@ void on_packet(uint64_t from, const void* data, int size) {
 int simulate() {
     setup();
     sync();
-    CHECK(steam_role() == Role::Offline && !steam_host());
+    CHECK(steam_role() == Role::Offline && !steam_host() && steam_peer_count() == 0);
     listenHook(&token, 0, 0, nullptr);
     feed("net: hosting on Steam as 76561198");
     sync();
-    CHECK(steam_role() == Role::Unknown);
+    CHECK(steam_role() == Role::Unknown && steam_peer_count() == 0);
     feed("000000001\r\nsteam: creating a lobby\n");
     sync();
-    CHECK(steam_role() == Role::Host && steam_host() == local);
+    CHECK(steam_role() == Role::Host && steam_host() == local && steam_peer_count() == 0);
     links[1] = {friendId, connected, 7};
     acceptHook(&token, 1);
     feed("net: Steam connection 1 sends at up to 1024 KB/s\nnet: a joiner's mods differ from this game's, sent its 38 mod(s)\n");
     sync();
-    CHECK(!accepted && !steam_send(friendId, &token, 4));
+    CHECK(!accepted && !steam_send(friendId, &token, 4) && steam_peer_count() == 0);
     feed("net: Steam connection 1 closed by the peer, end reason 1000: Application closed connection\nnet: player -1 left\n");
     closeHook(&token, 1, 0, nullptr, false);
     links[4] = {friendId, connected, 7};
     acceptHook(&token, 4);
     feed("net: Steam connection 4 sends at up to 1024 KB/s\nnet: player 1 joined, drives nothing\n");
     sync(false);
-    CHECK(steam_role() == Role::Host && !accepted && !steam_send(friendId, &token, 4));
+    CHECK(steam_role() == Role::Host && steam_peer_count() == 1 && !accepted && !steam_send(friendId, &token, 4));
     sync();
-    CHECK(accepted == 1 && steam_send(friendId, &token, 4) && sent == 1);
+    CHECK(accepted == 1 && steam_peer_count() == 1 && steam_send(friendId, &token, 4) && sent == 1);
     CHECK(!steam_send(leader, &token, 4) && !steam_send(friendId, &token, 65));
     links[2] = {leader, connected, 7};
     acceptHook(&token, 2);
     CHECK(!steam_send(friendId, &token, 4)); // revision changed before next frame
     feed("net: Steam connection 2 sends at up to 1024 KB/s\n");
     sync();
-    CHECK(!steam_send(leader, &token, 4)); // still comparing mods
+    CHECK(steam_peer_count() == 1 && !steam_send(leader, &token, 4)); // still comparing mods
     CHECK(steam_send(friendId, &token, 4)); // existing listeners are not interrupted
     feed("net: player 2 joined, drives nothing\n");
     sync();
-    CHECK(roster.count == 2 && steam_send(leader, &token, 4));
+    CHECK(roster.count == 2 && steam_peer_count() == 2 && steam_send(leader, &token, 4));
     feed("net: Steam connection 4 closed by the peer, end reason 1000: Application closed connection\nnet: player 1 left\n");
     closeHook(&token, 4, 0, nullptr, false);
     sync();
-    CHECK(roster.count == 1 && !steam_send(friendId, &token, 4));
+    CHECK(roster.count == 1 && steam_peer_count() == 1 && !steam_send(friendId, &token, 4));
     stopHook(&token, 7);
     sync();
-    CHECK(steam_role() == Role::Offline && closed >= 2);
+    CHECK(steam_role() == Role::Offline && steam_peer_count() == 0 && closed >= 2);
     feed("net: left the session, 0.00 s to send what was queued\n");
     links[1] = {leader, connected, 0};
     connectHook(&token, nullptr, 0, 0, nullptr);
@@ -127,7 +127,7 @@ int simulate() {
     CHECK(steam_role() == Role::Unknown);
     feed("net: joined 76561198000000002 as player 2 in 1.23 s, site 'Hill'\n");
     sync();
-    CHECK(steam_role() == Role::Guest && steam_host() == leader && roster.count == 1);
+    CHECK(steam_role() == Role::Guest && steam_host() == leader && roster.count == 1 && steam_peer_count() == 1);
     CHECK(steam_send(leader, &token, 4) && !steam_send(friendId, &token, 4));
     input[0] = {&token, 4, 0, identity(leader)};
     input[1] = {&token, 4, 0, identity(friendId)};
@@ -140,11 +140,11 @@ int simulate() {
     CHECK(!steam_send(leader, &token, 4));
     feed("net: the link to the host dropped at tick 42, reconnecting\n");
     sync();
-    CHECK(steam_role() == Role::Unknown && !steam_host());
+    CHECK(steam_role() == Role::Unknown && !steam_host() && steam_peer_count() == 0);
     links[1].state = connected;
     feed("net: back with the host as player 2 after 0.5 s and 1 attempt(s)\n");
     sync();
-    CHECK(steam_role() == Role::Guest);
+    CHECK(steam_role() == Role::Guest && steam_peer_count() == 1);
     const auto rev=snapshot().revision;
     canClose=canStop=false;
     CHECK(!closeHook(&token,1,0,nullptr,false) && !stopHook(&token,7));
@@ -230,19 +230,19 @@ int simulate() {
     acceptHook(&token, 2);
     feed("net: hosting on Steam as 76561198000000001\nnet: Steam connection 2 sends at up to 1024 KB/s\nnet: player 1 joined, drives nothing\n");
     sync();
-    CHECK(steam_role() == Role::Host && roster.count == 1 && steam_send(friendId, &token, 4));
+    CHECK(steam_role() == Role::Host && roster.count == 1 && steam_peer_count() == 1 && steam_send(friendId, &token, 4));
     feed("net: Steam connection 2 closed by the peer, end reason 5003: Timed out\n");
     closeHook(&token, 2, 0, nullptr, false);
     sync();
-    CHECK(steam_role() == Role::Host && roster.count == 0 && !steam_send(friendId, &token, 4));
+    CHECK(steam_role() == Role::Host && roster.count == 0 && steam_peer_count() == 0 && !steam_send(friendId, &token, 4));
     links[5] = {friendId, connected, 7};
     acceptHook(&token, 5);
     feed("net: Steam connection 5 sends at up to 1024 KB/s\n");
     sync();
-    CHECK(steam_role() == Role::Host && roster.count == 0 && !steam_send(friendId, &token, 4));
+    CHECK(steam_role() == Role::Host && roster.count == 0 && steam_peer_count() == 0 && !steam_send(friendId, &token, 4));
     feed("net: player 1's reconnect agreed on 5 of 5 block(s) after 0.42 s\n");
     sync();
-    CHECK(steam_role() == Role::Host && roster.count == 1 && roster.peers[0].handle == 5 && steam_send(friendId, &token, 4));
+    CHECK(steam_role() == Role::Host && roster.count == 1 && steam_peer_count() == 1 && roster.peers[0].handle == 5 && steam_send(friendId, &token, 4));
     testTick += 50;
     media.stamp = testTick;
     Wire reconnPing{};
@@ -256,7 +256,7 @@ int simulate() {
     closeHook(&token, 5, 0, nullptr, false);
     stopHook(&token, 7);
     sync();
-    CHECK(steam_role() == Role::Offline && !steam_host());
+    CHECK(steam_role() == Role::Offline && !steam_host() && steam_peer_count() == 0);
     std::puts("Steam lifecycle, roles, reconnects, first ping, v2 transport: PASS");
     return 0;
 }

@@ -8,7 +8,8 @@ using System.Threading;
 namespace DirtRadio;
 
 internal enum Role : uint { Solo, Host, Guest, Waiting }
-internal readonly record struct Frame(long Stamp, Role Role, uint Flags, ulong Song, int Position, int Length, int Rtt, ulong Album=0)
+internal readonly record struct Frame(long Stamp, Role Role, uint Flags, ulong Song, int Position, int Length, int Rtt,
+    ulong Album=0, int SeatedListeners=0, int ConnectedPeers=0, uint AdapterVersion=0)
 {
     public bool Seated => (Flags & 4)!=0;
     public bool Listeners => (Flags & 8)!=0;
@@ -66,8 +67,13 @@ internal sealed class Bridge : IDisposable
             int seq=view.ReadInt32(0);
             Thread.MemoryBarrier();
             if((seq&1)!=0 || view.ReadUInt32(4)!=Magic) continue;
+            uint packed=view.ReadUInt32(44);
+            int seatedListeners=(int)(packed & 0xFFu);
+            int connectedPeers=(int)((packed >> 8) & 0xFFu);
+            uint adapterVersion=view.ReadUInt32(56);
             var frame=new Frame(view.ReadInt64(8),(Role)view.ReadUInt32(36),view.ReadUInt32(32),view.ReadUInt64(16),
-                                view.ReadInt32(24),view.ReadInt32(28),view.ReadInt32(40),view.ReadUInt64(48));
+                                view.ReadInt32(24),view.ReadInt32(28),view.ReadInt32(40),view.ReadUInt64(48),
+                                seatedListeners,connectedPeers,adapterVersion);
             Thread.MemoryBarrier();
             if(view.ReadInt32(0)==seq && frame.Role<=Role.Waiting) return frame;
         }

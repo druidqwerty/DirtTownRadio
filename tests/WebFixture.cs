@@ -20,13 +20,15 @@ internal static class WebFixture
         <a href="/album/81/track/72">Fixture</a>
         <input type="range" max="1" step="0.01" value="1" aria-label="Управление громкостью">
         <input type="range" max="100" step="0.1" value="10" aria-label="Управление таймкодом">
+        <button aria-label="Предыдущая песня" onclick="called='prev-btn:0'">Prev</button>
+        <button aria-label="Нравится" aria-pressed="false" onclick="this.setAttribute('aria-pressed',this.getAttribute('aria-pressed')==='true'?'false':'true')">Like</button>
         <button aria-label="Настройки звука">Settings</button></section>
         <button role="option" aria-selected="false" onclick="this.setAttribute('aria-selected','true')">Превосходное</button>
         <script>
         let selected=0; let called=''; let ms=navigator.mediaSession;
-        ms.metadata=new MediaMetadata({title:'Fixture'}); ms.playbackState='playing';
+        ms.metadata=new MediaMetadata({title:'Fixture',artist:'Test Artist'}); ms.playbackState='playing';
         ms.setPositionState({duration:100,position:10});
-        for (let a of ['play','pause','nexttrack','seekto']) ms.setActionHandler(a,e=>called=e.action+':'+(e.seekTime||0));
+        for (let a of ['play','pause','nexttrack','previoustrack','seekto']) ms.setActionHandler(a,e=>called=e.action+':'+(e.seekTime||0));
         </script>
         """;
     public static void Run()
@@ -64,12 +66,18 @@ internal static class WebFixture
         core.Navigate(Site+"/album/11/track/22");
         if(!await ready.Task) throw new Exception("Fixture navigation failed");
         foreach (var expression in new[]{
-            "typeof __dtr2==='object'", "__dtr2.sample(35).Id===72", "__dtr2.sample(35).Album===81",
+            "typeof __dtr2==='object'",
+            "(()=>{const p=__dtr2.probe();const v=document.querySelector('input[aria-label=\"Управление громкостью\"]').value;return p.Id===72 && p.Artist==='Test Artist' && p.Liked===false && p.AuthRequired===false && p.Level===false && v==='1';})()",
+            "__dtr2.sample(35).Id===72", "__dtr2.sample(35).Album===81",
+            "__dtr2.sample(35).Artist==='Test Artist'", "__dtr2.sample(35).Liked===false", "__dtr2.sample(35).AuthRequired===false",
             "__dtr2.sample(35).Level && __dtr2.sample(35).Page===22 && __dtr2.sample(35).Duration===100000",
             "!__dtr2.control('select',22,12,0) && selected===0", "__dtr2.control('select',22,11,0) && selected===1",
             "!__dtr2.control('seek',22,11,100) && called===''", "__dtr2.control('seek',72,81,20123) && called==='seekto:20.123'",
             "__dtr2.control('pause',0,0,0) && called==='pause:0'", "__dtr2.control('start',72,81,0) && called==='play:0'",
-            "__dtr2.control('next',72,81,0) && called==='nexttrack:0'", "__dtr2.preset('choose') && __dtr2.preset('check')",
+            "__dtr2.control('next',72,81,0) && called==='nexttrack:0'", "__dtr2.control('previous',72,81,0) && called==='previoustrack:0'",
+            "__dtr2.control('like',72,81,0) && __dtr2.sample(35).Liked===true",
+            "__dtr2.control('like',72,81,0) && __dtr2.sample(35).Liked===false",
+            "__dtr2.preset('choose') && __dtr2.preset('check')",
             "(()=>{document.querySelector('a').href='https://bad.invalid/track/72';return __dtr2.sample(35).Id===0;})()"
         }) if(await core.ExecuteScriptAsync(expression)!="true") throw new Exception("Failed: "+expression);
         if(!core.IsMuted) throw new Exception("Fixture was unmuted");

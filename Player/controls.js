@@ -30,7 +30,7 @@
     const setAction=session.setActionHandler.bind(session);
     session.setActionHandler=(type,callback)=>{
       setAction(type,callback);
-      if (['play','pause','seekto','nexttrack'].includes(type)) {
+      if (['play','pause','seekto','nexttrack','previoustrack'].includes(type)) {
         if (typeof callback==='function') actions.set(type,callback); else actions.delete(type);
       }
     };
@@ -51,9 +51,23 @@
     if(result && typeof result.catch==='function') result.catch(()=>{});
     return true;
   }
+  function visible(el) {
+    return !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
+  }
   function press(button) {
     if(!button || button.disabled || button.getAttribute('aria-disabled')==='true') return false;
     button.click();return true;
+  }
+  const likeButton = (root) => select(root, 'button[aria-label="Нравится"], button[aria-label="Like"], [data-test-id="LIKE_BUTTON"]');
+  function authRequired(root, song) {
+    if (song?.Id || document.readyState === 'loading') return false;
+    const explicit = select(document, '[data-test-id="UNAUTHORIZED_BUTTON"], a[href*="passport.yandex."], button[data-test-id*="LOGIN"], a[data-test-id*="LOGIN"]');
+    if (explicit && visible(explicit)) return true;
+    if (!root) {
+      const btn = [...document.querySelectorAll('a,button')].find(el => visible(el) && /^(Войти|Sign in|Log in)$/i.test((el.textContent || '').trim()));
+      if (btn) return true;
+    }
+    return false;
   }
   function knob(root,id) {
     const s=select(root,`[data-test-id="${id}"]`);
@@ -101,24 +115,34 @@
         reliable=true;
       }
     }
+    const artist=(session?.metadata?.artist || '').trim().slice(0,150);
+    const liked=likeButton(root)?.getAttribute('aria-pressed')==='true';
+    const auth=authRequired(root,song);
     return {Id:song?.Id||0,Album:song?.Album||0,Title:song?.Title || session?.metadata?.title?.slice(0,150) || '',
+      Artist:artist,Liked:liked,AuthRequired:auth,
       Position:Math.round(position*1000),Duration:Math.round(duration*1000),Playing:playing,Reliable:reliable && !!song,
       Page:page?.Id||0,PageAlbum:page?.Album||0,Ready:document.readyState!=='loading' && !!(root || select(document,'main,[data-test-id="TRACK_PAGE"]') || location.pathname.startsWith('/collection')),
-      Level:level(root,percent),Superb:superb,Observed:Math.round(observed*1000)};
+      Level:percent<0 ? false : level(root,percent),Superb:superb,Observed:Math.round(observed*1000)};
   }
   function control(op,id,album,value) {
     const root=bar(),song=current(root),page=item(location.href);
     const match=x=>x && x.Id===id && (!album || x.Album===album);
     if(op==='pause') return invoke('pause') || press(select(root,'[data-test-id="PAUSE_BUTTON"],button[aria-label="Пауза"]'));
+    if(op==='like') {
+      if(id && !match(song)) return false;
+      const btn=likeButton(root);
+      return !!btn && !btn.disabled && press(btn);
+    }
     if(op==='select') {
       if(!match(page) || !id || match(song)) return false;
       const header=select(document,'header[class*="TrackModal_header__"], [data-test-id="TRACK_PAGE"] header, [class*="TrackPage_root__"] header');
       const button=select(header,'[data-test-id="PLAY_BUTTON"],button[aria-label="Слушать"],button[aria-label="Воспроизведение"],button[aria-label="Play"]') ||
         [...(header?.querySelectorAll('button') || [])].find(b=>/^(Слушать|Play|Listen)$/i.test(b.textContent.trim()));
-      return press(button);
+      return visible(button) && press(button);
     }
     if(!id || !match(song)) return false;
     if(op==='next') return invoke('nexttrack') || press(select(root,'button[aria-label="Следующая песня"],button[aria-label="Next song"],button[aria-label="Следующий трек"],button[aria-label="Next track"]'));
+    if(op==='previous') return invoke('previoustrack') || press(select(root,'button[aria-label="Предыдущая песня"],button[aria-label="Previous song"],button[aria-label="Предыдущий трек"],button[aria-label="Previous track"]'));
     if(op==='start') return invoke('play') || press(select(root,'[data-test-id="PLAY_BUTTON"],button[aria-label="Воспроизведение"],button[aria-label="Воспроизвести"]'));
     if(op==='seek' && Number.isInteger(value) && value>=0 && value<86400000) {
       if(invoke('seekto',{seekTime:value/1000,fastSeek:false})) return true;
@@ -148,6 +172,8 @@
     if(leased && performance.now()-lastCall>1500) {leased=false;control('pause');}
   },300);
   Object.defineProperty(window,'__dtr2',{value:{
-    sample(percent){lastCall=performance.now();leased=true;return read(percent);},control,preset
+    sample(percent){lastCall=performance.now();leased=true;return read(percent);},
+    probe(){return read(-1);},
+    control,preset
   }});
 })();

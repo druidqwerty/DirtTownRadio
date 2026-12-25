@@ -65,7 +65,8 @@ void airTests() {
     }
 }
 void mediaTests() {
-    CHECK(Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 && offsetof(Lane,album)==48);
+    CHECK(AdapterVersion==0x00030000u && Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 &&
+          offsetof(Lane,reserved)==44 && offsetof(Lane,album)==48 && offsetof(Lane,tail)==56);
     Lane song{};song.magic=Magic;song.role=static_cast<uint32_t>(Role::Host);song.stamp=100000;
     song.track=MaxMediaId;song.album=MaxMediaId;song.duration=10000;song.position=1000;song.flags=Enabled|Playing;
     Station station;Receiver guest;Wire p,r,decoded;Lane lane{};lane.flags=Inside;
@@ -175,75 +176,103 @@ void multiCarTests() {
         }
     };
 
+    // 0. Host in Car A, 0 seated listeners, 2 connected peers.
+    Lane hostLane = hostSession.project(true, 500000, 2);
+    CHECK(hostLane.tail[0] == AdapterVersion);
+    CHECK(hostSession.station.seatedCount(500000) == 0u);
+    CHECK((hostLane.reserved & 0xFFu) == 0u && ((hostLane.reserved >> 8) & 0xFFu) == 2u);
+    CHECK((hostLane.flags & Inside) != 0 && (hostLane.flags & Audience) == 0);
+
     // 1. Host in Car A, Guest 1 in Car B, Guest 2 in Car C -> same track/album and synced position.
     busQueue.clear();
     busSender = guest1Id;
-    (void)guest1Session.project(true, 10000);
+    (void)guest1Session.project(true, 10000, 1);
     busSender = guest2Id;
-    (void)guest2Session.project(true, 25000);
+    (void)guest2Session.project(true, 25000, 1);
     CHECK(busQueue.size() == 2);
     flushToHost(500040);
     CHECK(busQueue.size() == 2);
-    Lane hostLane = hostSession.project(true, 500040);
+    hostLane = hostSession.project(true, 500040, 2);
+    CHECK(hostLane.tail[0] == AdapterVersion);
+    CHECK(hostSession.station.seatedCount(500040) == 2u);
+    CHECK((hostLane.reserved & 0xFFu) == 2u && ((hostLane.reserved >> 8) & 0xFFu) == 2u);
     CHECK((hostLane.flags & Inside) != 0 && (hostLane.flags & Audience) != 0);
+    // Peer count clamps to 64.
+    Lane clampedHostLane = hostSession.project(true, 500040, 99);
+    CHECK((clampedHostLane.reserved & 0xFFu) == 2u && ((clampedHostLane.reserved >> 8) & 0xFFu) == 64u);
     flushToGuests(10080, 25080);
     busSender = guest1Id;
-    Lane g1 = guest1Session.project(true, 10100);
+    Lane g1 = guest1Session.project(true, 10100, 1);
     busSender = guest2Id;
-    Lane g2 = guest2Session.project(true, 25100);
+    Lane g2 = guest2Session.project(true, 25100, 1);
+    CHECK(g1.tail[0] == AdapterVersion && (g1.reserved & 0xFFu) == 0u && ((g1.reserved >> 8) & 0xFFu) == 1u);
+    CHECK(g2.tail[0] == AdapterVersion && (g2.reserved & 0xFFu) == 0u && ((g2.reserved >> 8) & 0xFFu) == 1u);
     CHECK(g1.track == 9001 && g1.album == 77 && g1.position == 30100 && (g1.flags & (Inside | Enabled | Playing)) == (Inside | Enabled | Playing));
     CHECK(g2.track == 9001 && g2.album == 77 && g2.position == 30100 && g2.position == g1.position && (g2.flags & (Inside | Enabled | Playing)) == (Inside | Enabled | Playing));
 
-    // 2. Host exits Car A on foot -> Audience stays active and both guests keep listening.
+    // 2. Host exits Car A on foot -> Audience stays active, seatedCount=2, and both guests keep listening.
     hostMedia.stamp = 500600;
     hostMedia.position = 30600;
     busQueue.clear();
     busSender = guest1Id;
-    (void)guest1Session.project(true, 10600);
+    (void)guest1Session.project(true, 10600, 1);
     busSender = guest2Id;
-    (void)guest2Session.project(true, 25600);
+    (void)guest2Session.project(true, 25600, 1);
     CHECK(busQueue.size() == 2);
     flushToHost(500640);
     CHECK(busQueue.size() == 2);
-    hostLane = hostSession.project(false, 500640);
+    hostLane = hostSession.project(false, 500640, 2);
+    CHECK(hostLane.tail[0] == AdapterVersion);
+    CHECK(hostSession.station.seatedCount(500640) == 2u);
+    CHECK((hostLane.reserved & 0xFFu) == 2u && ((hostLane.reserved >> 8) & 0xFFu) == 2u);
     CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) != 0);
     flushToGuests(10680, 25680);
     busSender = guest1Id;
-    g1 = guest1Session.project(true, 10700);
+    g1 = guest1Session.project(true, 10700, 1);
     busSender = guest2Id;
-    g2 = guest2Session.project(true, 25700);
+    g2 = guest2Session.project(true, 25700, 1);
     CHECK(g1.track == 9001 && g1.album == 77 && g1.position == 30700 && (g1.flags & Playing) != 0);
     CHECK(g2.track == 9001 && g2.album == 77 && g2.position == 30700 && (g2.flags & Playing) != 0);
 
-    // 3. Guest 1 exits Car B -> Guest 1 goes silent, Guest 2 in Car C keeps listening, Audience stays active.
+    // 3. Guest 1 exits Car B -> Guest 1 goes silent, Guest 2 in Car C keeps listening, seatedCount=1, Audience stays active.
     hostMedia.stamp = 501200;
     hostMedia.position = 31200;
     busQueue.clear();
     busSender = guest1Id;
-    g1 = guest1Session.project(false, 11200);
+    g1 = guest1Session.project(false, 11200, 1);
     CHECK(g1.track == 0 && g1.album == 0 && (g1.flags & (Inside | Enabled | Playing)) == 0);
     busSender = guest2Id;
-    (void)guest2Session.project(true, 26200);
+    (void)guest2Session.project(true, 26200, 1);
     CHECK(busQueue.size() == 2);
     flushToHost(501240);
     CHECK(busQueue.size() == 2);
-    hostLane = hostSession.project(false, 501240);
+    hostLane = hostSession.project(false, 501240, 2);
+    CHECK(hostSession.station.seatedCount(501240) == 1u);
+    CHECK((hostLane.reserved & 0xFFu) == 1u && ((hostLane.reserved >> 8) & 0xFFu) == 2u);
     CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) != 0);
+    // Check 1800ms TTL expiry on seatedCount.
+    CHECK(hostSession.station.seatedCount(501240 + 1800) == 1u);
+    CHECK(hostSession.station.seatedCount(501240 + 1801) == 0u);
     flushToGuests(11280, 26280);
     busSender = guest1Id;
-    g1 = guest1Session.project(false, 11300);
+    g1 = guest1Session.project(false, 11300, 1);
     busSender = guest2Id;
-    g2 = guest2Session.project(true, 26300);
+    g2 = guest2Session.project(true, 26300, 1);
     CHECK(g1.track == 0 && g1.album == 0 && (g1.flags & (Inside | Enabled | Playing)) == 0);
     CHECK(g2.track == 9001 && g2.album == 77 && g2.position == 31300 && (g2.flags & (Inside | Enabled | Playing)) == (Inside | Enabled | Playing));
 
-    // 4. Guest 2 exits Car C as well -> Audience clears and Guest 2 goes silent.
+    // 4. Guest 2 exits Car C as well -> seatedCount=0, Audience clears and Guest 2 goes silent.
     busQueue.clear();
     busSender = guest2Id;
-    g2 = guest2Session.project(false, 26800);
+    g2 = guest2Session.project(false, 26800, 1);
     CHECK(g2.track == 0 && (g2.flags & (Inside | Enabled | Playing)) == 0);
     flushToHost(501840);
-    hostLane = hostSession.project(false, 501840);
+    hostLane = hostSession.project(false, 501840, 2);
+    CHECK(hostSession.station.seatedCount(501840) == 0u);
+    CHECK((hostLane.reserved & 0xFFu) == 0u && ((hostLane.reserved >> 8) & 0xFFu) == 2u);
     CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) == 0);
+    // Default argument connectedPeers=0 remains compatible.
+    Lane defaultPeersLane = hostSession.project(false, 501840);
+    CHECK(defaultPeersLane.tail[0] == AdapterVersion && defaultPeersLane.reserved == 0u);
 }
 int main(){seatTests();airTests();mediaTests();asymmetricTests();multiCarTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}

@@ -1,4 +1,5 @@
 #include "steam.hpp"
+#include "nativelog.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -7,6 +8,7 @@
 #include <charconv>
 #include <cstring>
 #include <cwchar>
+#include <string>
 #include <string_view>
 
 namespace radio {
@@ -374,7 +376,18 @@ void receive() {
     }
 }
 
+const char* roleName(Role r) {
+    switch (r) {
+        case Role::Offline: return "Offline";
+        case Role::Host: return "Host";
+        case Role::Guest: return "Guest";
+        default: return "Unknown";
+    }
+}
+
 void updateRoster(const Roster& next, bool enabled) {
+    const Role prevRole = roster.role;
+    const unsigned prevCount = roster.count;
     void* nextTransport = enabled && next.count ? api.messages() : nullptr;
     if (transport) for (unsigned i = 0; i < roster.count; ++i) {
         const Peer& old = roster.peers[i];
@@ -390,6 +403,17 @@ void updateRoster(const Roster& next, bool enabled) {
     transport = nextTransport;
     if (transport) for (unsigned i = 0; i < roster.count; ++i)
         api.accept(transport, &roster.peers[i].identity);
+    if (next.role != prevRole || next.count != prevCount) {
+        std::string msg = "steam: role ";
+        msg += roleName(prevRole);
+        msg += "->";
+        msg += roleName(next.role);
+        msg += " peers=";
+        msg += std::to_string(next.count);
+        msg += " host=";
+        msg += maskSteamId(next.host);
+        logLine(msg.c_str());
+    }
 }
 
 template<class T> bool load(HMODULE module, const char* name, T& fn) {
@@ -456,6 +480,7 @@ bool steam_install() {
 
 Role steam_role() { return roster.role; }
 uint64_t steam_host() { return roster.host; }
+uint32_t steam_peer_count() { return static_cast<uint32_t>(roster.count); }
 bool steam_send(uint64_t user, const void* data, int bytes) {
     if (!data || bytes <= 0 || bytes > maxBytes) return false;
     const auto* remote = authorized(user);

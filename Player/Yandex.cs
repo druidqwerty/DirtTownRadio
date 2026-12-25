@@ -16,17 +16,36 @@ internal sealed class Yandex : Form
     internal const string Origin="https://music.yandex.ru";
     private readonly WebView2 view=new(){Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(25,29,32)};
     private CoreWebView2? web;
-    private bool loaded;
+    private bool loaded,startMinimized;
     private int generation;
     public bool Active => !IsDisposed && web!=null && loaded && Music(web.Source);
+    public bool AuthPage => !IsDisposed && web!=null && Uri.TryCreate(web.Source,UriKind.Absolute,out var u) &&
+        u.Host is "passport.yandex.ru" or "passport.yandex.com" or "id.yandex.ru" or "oauth.yandex.ru" or "sso.passport.yandex.ru";
     public int Generation=>generation;
     public bool Muted => web?.IsMuted ?? true;
     public event Action? InvalidatedPlayer;
+    protected override bool ShowWithoutActivation => startMinimized;
     public Yandex()
     {
         Text="Dirt Town Radio  /  Яндекс Музыка"; ClientSize=new Size(1150,735);
         StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(730,510);
         Controls.Add(view);
+        Resize+=(_,_)=>{if(WindowState!=FormWindowState.Minimized) startMinimized=false;};
+    }
+    public void ShowBackground()
+    {
+        if(IsDisposed) return;
+        startMinimized=true;
+        WindowState=FormWindowState.Minimized;
+        if(!Visible) Show();
+    }
+    public void ShowForeground()
+    {
+        if(IsDisposed) return;
+        startMinimized=false;
+        if(!Visible) Show();
+        WindowState=FormWindowState.Normal;
+        Activate();
     }
     private static bool Trusted(Uri u) => u.Scheme==Uri.UriSchemeHttps && u.IsDefaultPort && string.IsNullOrEmpty(u.UserInfo);
     internal static bool Music(string? url) => Uri.TryCreate(url,UriKind.Absolute,out var u) && Trusted(u) && u.Host=="music.yandex.ru";
@@ -88,10 +107,11 @@ internal sealed class Yandex : Form
     {
         if(expected==generation && Active && web!.IsMuted) web.IsMuted=false;
     }
-    public void OpenTrack(Frame f)
+    public void OpenTrack(Frame f) => OpenTrack(f.Song,f.Album);
+    public void OpenTrack(ulong id,ulong album)
     {
-        if(!Active || !Track.Ids(f.Song,f.Album)) return;
-        Silence();web!.Navigate(Page(f.Song,f.Album));
+        if(!Active || !Track.Ids(id,album)) return;
+        Silence();web!.Navigate(Page(id,album));
     }
     private async Task<string> Control(string expression)
     {
@@ -105,10 +125,19 @@ internal sealed class Yandex : Form
         var raw=await Control($"sample({Math.Clamp(volume,0,100)})");
         return JsonSerializer.Deserialize<Track>(raw);
     }
+    public async Task<Track?> Probe()
+    {
+        var raw=await Control("probe()");
+        return JsonSerializer.Deserialize<Track>(raw);
+    }
     public async Task<bool> Act(Command action,ulong id,ulong album,long value)
     {
-        if(action!=Command.Pause && !Track.Ids(id,album)) return false;
-        if(action is not (Command.Start or Command.Select or Command.Pause or Command.Seek or Command.Next)) return false;
+        if(action is not (Command.Start or Command.Select or Command.Pause or Command.Seek or Command.Next or Command.Previous or Command.Like)) return false;
+        if(action==Command.Like) {
+            if(id!=0 && !Track.Ids(id,album)) return false;
+        } else if(action!=Command.Pause && !Track.Ids(id,album)) {
+            return false;
+        }
         var op=action.ToString().ToLowerInvariant();
         return await Control(FormattableString.Invariant($"control('{op}',{id},{album},{Math.Clamp(value,0,86400000)})"))=="true";
     }
