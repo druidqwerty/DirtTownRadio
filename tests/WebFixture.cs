@@ -18,6 +18,7 @@ internal static class WebFixture
         <section><header class="TrackModal_header__test"><button onclick="selected++" aria-label="Воспроизведение"><span>Слушать</span></button></header></section>
         <section class="PlayerBarDesktopWithBackgroundProgressBar_root__test">
         <a href="/album/81/track/72">Fixture</a>
+        <a href="/album/81/track/72" aria-label="Обложка"></a>
         <input type="range" max="1" step="0.01" value="1" aria-label="Управление громкостью">
         <input type="range" max="100" step="0.1" value="10" aria-label="Управление таймкодом">
         <button aria-label="Предыдущая песня" onclick="called='prev-btn:0'">Prev</button>
@@ -67,18 +68,41 @@ internal static class WebFixture
         if(!await ready.Task) throw new Exception("Fixture navigation failed");
         foreach (var expression in new[]{
             "typeof __dtr2==='object'",
-            "(()=>{const p=__dtr2.probe();const v=document.querySelector('input[aria-label=\"Управление громкостью\"]').value;return p.Id===72 && p.Artist==='Test Artist' && p.Liked===false && p.AuthRequired===false && p.Level===false && v==='1';})()",
+            "(()=>{const p=__dtr2.probe();const v=document.querySelector('input[aria-label=\"Управление громкостью\"]').value;return p.Id===72 && p.Title==='Fixture' && p.Artist==='Test Artist' && p.Liked===false && p.AuthRequired===false && p.DesktopBar===true && p.Level===false && v==='1';})()",
             "__dtr2.sample(35).Id===72", "__dtr2.sample(35).Album===81",
             "__dtr2.sample(35).Artist==='Test Artist'", "__dtr2.sample(35).Liked===false", "__dtr2.sample(35).AuthRequired===false",
             "__dtr2.sample(35).Level && __dtr2.sample(35).Page===22 && __dtr2.sample(35).Duration===100000",
+            "(()=>{const v=document.querySelector('input[aria-label=\"Управление громкостью\"]');v.value='0.358';const okNear=__dtr2.sample(35).Level===true;v.value='0.50';const rejFar=__dtr2.sample(35).Level===false;const okReadback=__dtr2.sample(35).Level===true;return okNear && rejFar && okReadback;})()",
             "!__dtr2.control('select',22,12,0) && selected===0", "__dtr2.control('select',22,11,0) && selected===1",
             "!__dtr2.control('seek',22,11,100) && called===''", "__dtr2.control('seek',72,81,20123) && called==='seekto:20.123'",
             "__dtr2.control('pause',0,0,0) && called==='pause:0'", "__dtr2.control('start',72,81,0) && called==='play:0'",
             "__dtr2.control('next',72,81,0) && called==='nexttrack:0'", "__dtr2.control('previous',72,81,0) && called==='previoustrack:0'",
             "__dtr2.control('like',72,81,0) && __dtr2.sample(35).Liked===true",
             "__dtr2.control('like',72,81,0) && __dtr2.sample(35).Liked===false",
-            "__dtr2.preset('choose') && __dtr2.preset('check')",
-            "(()=>{document.querySelector('a').href='https://bad.invalid/track/72';return __dtr2.sample(35).Id===0;})()"
+            "__dtr2.preset('choose') && __dtr2.preset('check')"
+        }) if(await core.ExecuteScriptAsync(expression)!="true") throw new Exception("Failed: "+expression);
+
+        // Smooth position interpolation with frozen DOM slider while Observed stays strictly non-interpolated.
+        if(await core.ExecuteScriptAsync("(()=>{window.__p1=__dtr2.sample(35);return window.__p1.Observed===10000;})()")!="true")
+            throw new Exception("Failed: initial anchor/slider sample");
+        await Task.Delay(240);
+        if(await core.ExecuteScriptAsync("(()=>{const p2=__dtr2.sample(35);return p2.Observed===10000 && p2.Position>=window.__p1.Position+120 && p2.Position<=window.__p1.Position+1000;})()")!="true")
+            throw new Exception("Failed: smooth interpolation with anchor");
+
+        // Diverged DOM slider (25s vs anchor 10s) must use sliderInterp while Observed stays strictly at 25000 ms.
+        if(await core.ExecuteScriptAsync("(()=>{const t=document.querySelector('input[aria-label=\"Управление таймкодом\"]');t.value='25';window.__s1=__dtr2.sample(35);return window.__s1.Observed===25000 && window.__s1.Position===25000;})()")!="true")
+            throw new Exception("Failed: slider jump baseline");
+        await Task.Delay(240);
+        if(await core.ExecuteScriptAsync("(()=>{const s2=__dtr2.sample(35);return s2.Observed===25000 && s2.Position>=25120 && s2.Position<=26000;})()")!="true")
+            throw new Exception("Failed: pure slider smooth interpolation");
+
+        // Paused state must not interpolate Position.
+        if(await core.ExecuteScriptAsync("(()=>{navigator.mediaSession.playbackState='paused';const p=__dtr2.sample(35);navigator.mediaSession.playbackState='playing';return p.Observed===25000 && p.Position===25000;})()")!="true")
+            throw new Exception("Failed: paused non-interpolation");
+
+        foreach (var expression in new[]{
+            "(()=>{for(const a of document.querySelectorAll('section.PlayerBarDesktopWithBackgroundProgressBar_root__test a')) a.href='https://bad.invalid/track/72';return __dtr2.sample(35).Id===0;})()",
+            "(()=>{const d=document.createElement('div');d.className='NavbarDesktopUnauthorizedBar_root__test';d.innerHTML='<button>Войти</button>';document.body.appendChild(d);const unauth=__dtr2.probe().AuthRequired===true;d.remove();const prof=document.createElement('a');prof.href='https://passport.yandex.ru/profile';prof.textContent='Профиль';document.body.appendChild(prof);const loggedIn=__dtr2.probe().AuthRequired===false;prof.remove();return unauth && loggedIn;})()"
         }) if(await core.ExecuteScriptAsync(expression)!="true") throw new Exception("Failed: "+expression);
         if(!core.IsMuted) throw new Exception("Fixture was unmuted");
     }

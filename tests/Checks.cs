@@ -121,54 +121,219 @@ internal static class Checks
         Assert(tuner.Decide(f, a, 5200).Command == Command.Quiet);
         Assert(tuner.Decide(f, a with { Position = 10210 }, 5210).Command == Command.Listen);
 
-        // Hysteresis once inSync: ±350 ms deadband MUST NOT seek
+        // Hysteresis once inSync: ±1000 ms deadband MUST NOT seek and stays Synced + Listen
         long now = 5400;
         int basePos = 10400;
-        for (int delta = -340; delta <= 340; delta += 34) {
+        for (int delta = -990; delta <= 990; delta += 90) {
             now += 120;
             basePos += 120;
             var liveFrame = f with { Stamp = now, Position = basePos };
             var liveTrack = a with { Position = basePos + delta };
             var dec = tuner.Decide(liveFrame, liveTrack, now);
-            Assert(dec.Command != Command.Seek);
+            Assert(dec.Command == Command.Listen && tuner.Health == SyncState.Synced);
         }
 
-        // Hysteresis: > 550 ms drift (and <= 1200 ms) requires 2 consecutive ticks
-        tuner = new Tuner();
+        // Initial entry comfort threshold (650 ms): 500 ms enters Listen directly, 800 ms seeks
         var syncFrame = f with { Stamp = 10000, Position = 20000 };
+        tuner = new Tuner();
+        Assert(tuner.Decide(syncFrame, a with { Position = 20500 }, 10000).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20620 }, 10120).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20740 }, 10240).Command == Command.Listen);
+        Assert(tuner.Health == SyncState.Synced);
+        tuner = new Tuner();
+        Assert(tuner.Decide(syncFrame, a with { Position = 20800 }, 10000) == new Decision(Command.Seek, 20000));
+
+        // Scenario 1: Unstable connection with ±900..1500 ms jitter and a rare 2200 ms spike lasting 1.5 s -> 0 seeks, continuous Listen, Synced
+        tuner = new Tuner();
         Assert(tuner.Decide(syncFrame, a with { Position = 20000 }, 10000).Command == Command.Quiet);
         Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20120 }, 10120).Command == Command.Quiet);
         Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20240 }, 10240).Command == Command.Listen);
         Assert(tuner.Health == SyncState.Synced);
-        // Transient single spike of 750 ms -> must NOT seek on 1st tick
-        var spike1 = tuner.Decide(syncFrame with { Stamp = 10360, Position = 20360 }, a with { Position = 21110 }, 10360);
-        Assert(spike1.Command != Command.Seek);
-        // Back to small drift -> no seek
-        var backOk = tuner.Decide(syncFrame with { Stamp = 10480, Position = 20480 }, a with { Position = 20510 }, 10480);
-        Assert(backOk.Command != Command.Seek);
-        // Sustained 750 ms drift across 2 consecutive ticks -> seeks on 2nd tick
-        var drift1 = tuner.Decide(syncFrame with { Stamp = 12500, Position = 22500 }, a with { Position = 21750 }, 12500);
-        Assert(drift1.Command != Command.Seek);
-        var drift2 = tuner.Decide(syncFrame with { Stamp = 12650, Position = 22650 }, a with { Position = 21900 }, 12650);
-        Assert(drift2 == new Decision(Command.Seek, 22650));
-        tuner.Sent(Command.Seek, 12650);
-        Assert(tuner.Decide(syncFrame with { Stamp = 12720, Position = 22720 }, a with { Position = 21900 }, 12720).Command == Command.Quiet);
+        int[] jitterProfile = [-900, 1200, -1450, 1500, -1100, 1350, -1500, 950];
+        long simNow = 10340;
+        int simHost = 20340;
+        int simObs = 20340;
+        foreach (int jDelta in jitterProfile) {
+            simNow += 120;
+            simHost += 120;
+            simObs += 120;
+            var d = tuner.Decide(syncFrame with { Stamp = simNow, Position = simHost },
+                a with { Position = simHost + jDelta, Observed = simObs }, simNow);
+            Assert(d.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
+        // Rare 2200 ms spike lasting 1.5 s (< 2.5 s hold, <= effectiveHardMs 3500 ms) -> 0 seeks, continuous Listen
+        for (int step = 0; step < 15; ++step) {
+            simNow += 100;
+            simHost += 100;
+            simObs += 100;
+            var d = tuner.Decide(syncFrame with { Stamp = simNow, Position = simHost },
+                a with { Position = simHost + 2200, Observed = simObs }, simNow);
+            Assert(d.Command == Command.Listen && tuner.Health == SyncState.Adjusting);
+        }
+        // Back to ±900..1500 ms -> immediately Synced, still 0 seeks
+        foreach (int jDelta in jitterProfile) {
+            simNow += 120;
+            simHost += 120;
+            simObs += 120;
+            var d = tuner.Decide(syncFrame with { Stamp = simNow, Position = simHost },
+                a with { Position = simHost + jDelta, Observed = simObs }, simNow);
+            Assert(d.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
 
-        // Large drift > 1200 ms seeks immediately on 1st tick (when cooled)
+        // RTT adaptive margin: at RTT 600 ms (effectiveSoftMs = 2400 ms), 2200 ms drift for 4 s -> 0 seeks, Synced + Listen
+        for (int step = 0; step < 40; ++step) {
+            simNow += 100;
+            simHost += 100;
+            simObs += 100;
+            var d = tuner.Decide(syncFrame with { Stamp = simNow, Position = simHost, Rtt = 600 },
+                a with { Position = simHost + 2200, Observed = simObs }, simNow);
+            Assert(d.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
+
+        // Scenario 2: Sustained 2100 ms drift for >= 2.5 s (Rtt = 120 -> effectiveSoftMs = 1920 ms) -> exactly 1 Seek, then grace + 6 s backoff with continuous Listen
         tuner = new Tuner();
         Assert(tuner.Decide(syncFrame, a with { Position = 20000 }, 10000).Command == Command.Quiet);
         Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20120 }, 10120).Command == Command.Quiet);
         Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20240 }, 10240).Command == Command.Listen);
-        var bigDrift = tuner.Decide(syncFrame with { Stamp = 13000, Position = 23000 }, a with { Position = 21400 }, 13000);
-        Assert(bigDrift == new Decision(Command.Seek, 23000));
-        tuner.Sent(Command.Seek, 13000);
+        int softSeeks = 0;
+        long softSeekAt = 0;
+        long softNow = 10340;
+        int softHost = 20340;
+        for (int step = 0; step < 26; ++step) {
+            softNow += 100;
+            softHost += 100;
+            var d = tuner.Decide(syncFrame with { Stamp = softNow, Position = softHost },
+                a with { Position = softHost - 2100, Observed = softHost - 2100 }, softNow);
+            if (d.Command == Command.Seek) {
+                Assert(step == 25); // 2500 ms elapsed since first soft drift tick (step 0)
+                Assert(d.Target == softHost);
+                softSeeks++;
+                softSeekAt = softNow;
+                tuner.Sent(Command.Seek, softNow);
+            } else {
+                Assert(d.Command == Command.Listen && tuner.Health == SyncState.Adjusting);
+            }
+        }
+        Assert(softSeeks == 1);
+        // PostSeekGraceMs (2500 ms) + remaining MinSeekBackoffMs (total 6000 ms): continuous Listen, no Quiet, no fallback to strict 650 ms threshold
+        for (int step = 0; step < 58; ++step) {
+            softNow += 100;
+            softHost += 100;
+            // First 25 ticks still show old 2100 ms drift (settling); next 33 ticks settle at 800 ms (> 650 ms initial, <= 1000 ms deadband)
+            int delta = step < 25 ? -2100 : -800;
+            var d = tuner.Decide(syncFrame with { Stamp = softNow, Position = softHost },
+                a with { Position = softHost + delta, Observed = softHost + delta }, softNow);
+            Assert(d.Command == Command.Listen);
+            if (step >= 25) Assert(tuner.Health == SyncState.Synced);
+        }
+        Assert(softNow - softSeekAt < 6000);
+        // Even after backoff expires, staying at 800 ms drift proves inSync was NOT lost -> still Listen + Synced, no Seek!
+        for (int step = 0; step < 15; ++step) {
+            softNow += 100;
+            softHost += 100;
+            var d = tuner.Decide(syncFrame with { Stamp = softNow, Position = softHost },
+                a with { Position = softHost - 800, Observed = softHost - 800 }, softNow);
+            Assert(d.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
 
-        // RequestResync() forces immediate Seek at 260 ms (inside normal ±350 ms deadband!)
+        // Backoff progression: 6 s after 1st seek -> 9 s after 2nd seek (+3 s step), reset to 6 s after 10 s stable listening
         tuner = new Tuner();
         Assert(tuner.Decide(syncFrame, a with { Position = 20000 }, 10000).Command == Command.Quiet);
         Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20120 }, 10120).Command == Command.Quiet);
         Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20240 }, 10240).Command == Command.Listen);
-        Assert(tuner.Decide(syncFrame with { Stamp = 10360, Position = 20360 }, a with { Position = 20620 }, 10360).Command != Command.Seek);
+        // 1st hard seek at 11100
+        Assert(tuner.Decide(syncFrame with { Stamp = 11000, Position = 30000 }, a with { Position = 21000 }, 11000).Command == Command.Listen);
+        Assert(tuner.Decide(syncFrame with { Stamp = 11100, Position = 30100 }, a with { Position = 21100 }, 11100) == new Decision(Command.Seek, 30100));
+        tuner.Sent(Command.Seek, 11100);
+        // At +5900 ms (17000): still inside 6000 ms backoff -> Listen, no Seek
+        Assert(tuner.Decide(syncFrame with { Stamp = 16900, Position = 35900 }, a with { Position = 26900 }, 16900).Command == Command.Listen);
+        Assert(tuner.Decide(syncFrame with { Stamp = 17000, Position = 36000 }, a with { Position = 27000 }, 17000).Command == Command.Listen);
+        // At +6000 ms (17100): 2nd seek allowed
+        Assert(tuner.Decide(syncFrame with { Stamp = 17100, Position = 36100 }, a with { Position = 27100 }, 17100) == new Decision(Command.Seek, 36100));
+        tuner.Sent(Command.Seek, 17100);
+        // At +8900 ms (26000): still inside escalated 9000 ms backoff -> Listen, no Seek
+        Assert(tuner.Decide(syncFrame with { Stamp = 25900, Position = 44900 }, a with { Position = 35900 }, 25900).Command == Command.Listen);
+        Assert(tuner.Decide(syncFrame with { Stamp = 26000, Position = 45000 }, a with { Position = 36000 }, 26000).Command == Command.Listen);
+        // At +9000 ms (26100): 3rd seek allowed
+        Assert(tuner.Decide(syncFrame with { Stamp = 26100, Position = 45100 }, a with { Position = 36100 }, 26100) == new Decision(Command.Seek, 45100));
+        tuner.Sent(Command.Seek, 26100);
+        // Stable listening for > 10 s after PostSeekGraceMs (28600..39200) resets consecutiveSeeks back to 0 -> next seek has 6 s backoff again
+        long stabNow = 28600;
+        int stabPos = 47600;
+        for (int step = 0; step < 55; ++step) {
+            stabNow += 200;
+            stabPos += 200;
+            var d = tuner.Decide(syncFrame with { Stamp = stabNow, Position = stabPos },
+                a with { Position = stabPos, Observed = stabPos }, stabNow);
+            Assert(d.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
+        // Trigger seek #4 after reset -> backoff must be 6000 ms (not 12000 ms)
+        stabNow += 100; stabPos += 100;
+        Assert(tuner.Decide(syncFrame with { Stamp = stabNow, Position = stabPos + 15000 }, a with { Position = stabPos }, stabNow).Command == Command.Listen);
+        stabNow += 100; stabPos += 100;
+        Assert(tuner.Decide(syncFrame with { Stamp = stabNow, Position = stabPos + 15000 }, a with { Position = stabPos }, stabNow) == new Decision(Command.Seek, stabPos + 15000));
+        tuner.Sent(Command.Seek, stabNow);
+        long seek4At = stabNow;
+        Assert(tuner.Decide(syncFrame with { Stamp = seek4At + 5900, Position = stabPos + 20900 }, a with { Position = stabPos + 5900 }, seek4At + 5900).Command == Command.Listen);
+        Assert(tuner.Decide(syncFrame with { Stamp = seek4At + 6000, Position = stabPos + 21000 }, a with { Position = stabPos + 6000 }, seek4At + 6000) == new Decision(Command.Seek, stabPos + 21000));
+
+        // Scenario 3: Explicit host seek (+15 s) -> corrupt single tick ignored, 2 consecutive ticks Seek fast (< 0.5 s), then smooth Listen
+        tuner = new Tuner();
+        Assert(tuner.Decide(syncFrame, a with { Position = 20000 }, 10000).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20120 }, 10120).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20240 }, 10240).Command == Command.Listen);
+        // Single corrupt frame (+15 s) -> must NOT seek on 1st tick and must stay Listen
+        var corruptTick = tuner.Decide(syncFrame with { Stamp = 12000, Position = 37000 }, a with { Position = 22000 }, 12000);
+        Assert(corruptTick.Command == Command.Listen && tuner.Health == SyncState.Desynced);
+        var backNormal = tuner.Decide(syncFrame with { Stamp = 12100, Position = 22100 }, a with { Position = 22100 }, 12100);
+        Assert(backNormal.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        // Real host +15 s jump across 2 consecutive ticks -> Seek on 2nd tick (100 ms later)
+        var hard1 = tuner.Decide(syncFrame with { Stamp = 13000, Position = 38000 }, a with { Position = 23000 }, 13000);
+        Assert(hard1.Command == Command.Listen && tuner.Health == SyncState.Desynced);
+        var hard2 = tuner.Decide(syncFrame with { Stamp = 13100, Position = 38100 }, a with { Position = 23100 }, 13100);
+        Assert(hard2 == new Decision(Command.Seek, 38100));
+        tuner.Sent(Command.Seek, 13100);
+        // Smooth continuation during post-seek settling even when Observed jumps to 38200 (temporary !moving)
+        Assert(tuner.Decide(syncFrame with { Stamp = 13200, Position = 38200 },
+            a with { Position = 38200, Observed = 38200 }, 13200).Command == Command.Listen);
+        Assert(tuner.Decide(syncFrame with { Stamp = 13320, Position = 38320 },
+            a with { Position = 38320, Observed = 38320 }, 13320).Command == Command.Listen);
+        Assert(tuner.Health == SyncState.Synced);
+
+        // Scenario 4: Observed tick delay of 1600 ms -> Moving stays true (window 2400 ms), no false Buffering or pauses on Host or Guest
+        tuner = new Tuner();
+        var hostFrame = f with { Role = Role.Host, Flags = 4, Song = 0, Album = 0 };
+        Assert(tuner.Decide(hostFrame with { Stamp = 5000 }, a with { Position = 10000, Observed = 10000 }, 5000).Command == Command.Quiet);
+        Assert(tuner.Decide(hostFrame with { Stamp = 5100 }, a with { Position = 10100, Observed = 10100 }, 5100).Command == Command.Listen);
+        for (int ms = 100; ms <= 1600; ms += 100) {
+            var hd = tuner.Decide(hostFrame with { Stamp = 5100 + ms },
+                a with { Position = 10100 + ms, Observed = 10100 }, 5100 + ms);
+            Assert(hd.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
+        // Observed advances at +1700 ms -> still smoothly synced
+        Assert(tuner.Decide(hostFrame with { Stamp = 6800 },
+            a with { Position = 11800, Observed = 11800 }, 6800).Command == Command.Listen);
+        // True freeze > 2400 ms on Host -> honest Buffering detection still fires
+        Assert(tuner.Decide(hostFrame with { Stamp = 9300 },
+            a with { Position = 11800, Observed = 11800 }, 9300).Command == Command.Quiet);
+        Assert(tuner.Health == SyncState.Buffering);
+        // Guest with 1600 ms Observed delay -> stays Listen + Synced
+        tuner = new Tuner();
+        Assert(tuner.Decide(syncFrame, a with { Position = 20000, Observed = 20000 }, 10000).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20120, Observed = 20120 }, 10120).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20240, Observed = 20240 }, 10240).Command == Command.Listen);
+        for (int ms = 100; ms <= 1600; ms += 100) {
+            var gd = tuner.Decide(syncFrame with { Stamp = 10240 + ms, Position = 20240 + ms },
+                a with { Position = 20240 + ms, Observed = 20240 }, 10240 + ms);
+            Assert(gd.Command == Command.Listen && tuner.Health == SyncState.Synced);
+        }
+
+        // RequestResync() forces immediate Seek at 260 ms (inside normal ±1000 ms deadband!)
+        tuner = new Tuner();
+        Assert(tuner.Decide(syncFrame, a with { Position = 20000 }, 10000).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10120, Position = 20120 }, a with { Position = 20120 }, 10120).Command == Command.Quiet);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10240, Position = 20240 }, a with { Position = 20240 }, 10240).Command == Command.Listen);
+        Assert(tuner.Decide(syncFrame with { Stamp = 10360, Position = 20360 }, a with { Position = 20620 }, 10360).Command == Command.Listen);
         tuner.RequestResync();
         Assert(tuner.ForceResyncPending);
         var forced = tuner.Decide(syncFrame with { Stamp = 10480, Position = 20480 }, a with { Position = 20740 }, 10480);
@@ -176,11 +341,11 @@ internal static class Checks
         tuner.Sent(Command.Seek, 10480);
         Assert(!tuner.ForceResyncPending);
 
-        // Buffering stall recovery: matching & Playing=true with frozen Observed > 4000 ms emits Pause (capped at 2)
+        // Buffering stall recovery: matching & Playing=true with frozen Observed > 6000 ms emits Pause (capped at 2)
         tuner = new Tuner();
         int pauseRecoveries = 0;
         long stallT = 20000;
-        for (int step = 0; step < 50; ++step) {
+        for (int step = 0; step < 60; ++step) {
             stallT += 400;
             var sf = f with { Stamp = stallT, Position = 30000 };
             var st = a with { Position = 30000, Observed = 30000, Playing = true };
@@ -341,6 +506,14 @@ internal static class Checks
         gate.Grant(76, 1, f, a, 40, 5100);
         gate.UpdateVolume(101);
         Assert(!gate.CanHear(76, 1, f, 5200, 40, true, false, false));
+
+        // Mixer.Extend keeps audio alive across in-track seek when all safety checks hold, rejects exit/mismatch/pause
+        gate.Grant(76, 1, f, a, 40, 5100);
+        Assert(gate.Extend(76, 1, f with { Stamp = 5250 }, a with { Level = false }, 40, 5250));
+        Assert(gate.CanHear(76, 1, f with { Stamp = 5250 }, 5450, 40, true, false, false));
+        Assert(!gate.Extend(76, 1, f with { Stamp = 5300, Flags = 3 }, a, 40, 5300)); // exited vehicle
+        Assert(!gate.Extend(76, 1, f with { Stamp = 5300 }, a with { Id = 999 }, 40, 5300)); // wrong track
+        Assert(!gate.Extend(76, 1, f with { Stamp = 5300 }, a with { Playing = false }, 40, 5300)); // paused track
     }
 
     private static void TestBridge()
@@ -816,6 +989,23 @@ internal static class Checks
                 Assert((exStyle & WS_EX_TOOLWINDOW) != 0);
                 Assert((exStyle & WS_EX_TOPMOST) != 0);
                 Assert((exStyle & WS_EX_LAYERED) != 0);
+            }
+
+            // Yandex desktop DPI sizing: must stay strictly above Yandex Music's 768 CSS px desktop breakpoint at 100-200% DPI
+            foreach (var (dpi, wa) in new[] {
+                (96, new Rectangle(0, 0, 1920, 1040)),
+                (120, new Rectangle(0, 0, 1920, 1040)),
+                (144, new Rectangle(0, 0, 1920, 1040)),
+                (144, new Rectangle(0, 0, 2560, 1400)),
+                (192, new Rectangle(0, 0, 3840, 2100)),
+                (120, new Rectangle(0, 0, 1366, 728)),
+                (144, new Rectangle(0, 0, 1280, 680)),
+            }) {
+                var (client, minSize) = Yandex.ComputeDesktopSizes(dpi, wa);
+                double scale = dpi / 96.0;
+                Assert(client.Width / scale >= 820.0 && client.Width <= wa.Width);
+                Assert(client.Height <= wa.Height);
+                Assert(minSize.Width / scale >= 820.0 && minSize.Width <= client.Width);
             }
 
             // Orphan --autostart with dead PID must not overwrite saved WindowX/WindowY in settings.json

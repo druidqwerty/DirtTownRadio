@@ -38,7 +38,8 @@ struct Wire {
 };
 static_assert(sizeof(Wire)==40 && offsetof(Wire,track)==16 && offsetof(Wire,album)==32);
 inline uint32_t advance(uint32_t pos,uint32_t duration, Tick elapsed) {
-    return static_cast<uint32_t>(std::min<Tick>(duration, pos+elapsed));
+    if (pos>=duration || elapsed>=duration-pos) return duration;
+    return static_cast<uint32_t>(pos+elapsed);
 }
 inline bool validSong(uint64_t id,uint64_t album,uint32_t pos,uint32_t len) {
     return id && id<=MaxMediaId && album<=MaxMediaId && len>=1000 && len<=MaxLength && pos<len;
@@ -49,6 +50,7 @@ inline bool decode(const void* bytes,int size,Wire& w) {
     return w.magic==Magic && w.echo!=0 && w.track<=MaxMediaId && w.album<=MaxMediaId && (w.track || !w.album);
 }
 struct Station {
+    static constexpr Tick ListenerTtl = 4500;
     struct Listener { uint64_t id=0; Tick seen=0,echo=0; bool seat=false; };
     std::array<Listener,8> users{}; // Match the local player-slot bound in seated().
     void forget(uint64_t id) {
@@ -56,7 +58,7 @@ struct Station {
     }
     uint32_t seatedCount(Tick now) const {
         uint32_t n = 0;
-        for (const auto& u : users) if (u.seat && fresh(now, u.seen, 1800)) ++n;
+        for (const auto& u : users) if (u.seat && fresh(now, u.seen, ListenerTtl)) ++n;
         return n;
     }
     bool audible(Tick now) const {
@@ -68,9 +70,9 @@ struct Station {
         Listener* slot=nullptr;
         for(auto& u:users) {
             if (u.id==user) { slot=&u;break; }
-            if (!fresh(now,u.seen,1800)) slot=&u;
+            if (!fresh(now,u.seen,ListenerTtl)) slot=&u;
         }
-        if (!slot || (slot->id==user && fresh(now,slot->seen,1800) && ping.echo<=slot->echo)) return false;
+        if (!slot || (slot->id==user && fresh(now,slot->seen,ListenerTtl) && ping.echo<=slot->echo)) return false;
         *slot={user,now,ping.echo,(ping.flags & Inside)!=0};
         out=Wire{}; out.echo=ping.echo; out.flags=Enabled;
         if (slot->seat && media.magic==Magic && media.role==static_cast<uint32_t>(Role::Host) &&
@@ -87,12 +89,18 @@ struct Station {
     }
 };
 struct Receiver {
+    static constexpr Tick EchoTtl = 3000;
+    static constexpr Tick HoldTtl = 5000;
+    static constexpr uint32_t SeekSnapMs = 2500;
+    static constexpr uint32_t CleanJitterMs = 80;
+    static constexpr uint32_t MildJitterMs = 200;
+
     uint64_t host=0;
     Tick last=0,accepted=0,arrival=0;
-    std::array<Tick,4> pending{};
+    std::array<Tick,8> pending{};
     Wire state{};
-    uint32_t rtt=0;
-    bool inside=false, first=true;
+    uint32_t rtt=0,minRtt=0;
+    bool inside=false, first=true, hasClock=false;
     void reset() {
         // GetTickCount64 can repeat across frames. Never reuse an echo after
         // a seat or connection change, even if the Steam ID is unchanged.
@@ -104,31 +112,85 @@ struct Receiver {
         if (host!=peer || inside!=seat) { reset(); host=peer; inside=seat; }
         if (!peer || now<=last || (!first && fresh(now,last,499))) return false;
         first=false;
-        last=now; pending[3]=pending[2]; pending[2]=pending[1]; pending[1]=pending[0]; pending[0]=now;
+        last=now;
+        for (size_t i=pending.size()-1; i>0; --i) pending[i]=pending[i-1];
+        pending[0]=now;
         ping=Wire{}; ping.echo=now; ping.flags=seat?Inside:0;
         return true;
     }
     void invalidate() {
         // Forget unacknowledged requests as well, but retain the send rate limit.
-        pending={}; state={}; arrival=0; rtt=0;
+        pending={}; state={}; arrival=0; rtt=0; minRtt=0; hasClock=false;
     }
     bool take(uint64_t from,const Wire& w,Tick now) {
-        if (!from || from!=host || !inside || w.magic!=Magic || w.echo<=accepted || !fresh(now,w.echo,1200) ||
+        if (!from || from!=host || !inside || w.magic!=Magic || w.echo<=accepted || !fresh(now,w.echo,EchoTtl) ||
             std::find(pending.begin(),pending.end(),w.echo)==pending.end() ||
             (w.flags & ~Playing)!=Enabled) return false;
         if (w.track ? !validSong(w.track,w.album,w.pos,w.len) : (w.album || w.pos || w.len || (w.flags&Playing))) return false;
-        state=w; arrival=now; accepted=w.echo; rtt=static_cast<uint32_t>(now-w.echo);
+
+        const uint32_t sampleRtt=static_cast<uint32_t>(now-w.echo);
+        if (!w.track) {
+            state={}; arrival=now; accepted=w.echo; rtt=sampleRtt; minRtt=0; hasClock=false;
+            return true;
+        }
+
+        const bool nextPlaying=(w.flags & Playing)!=0;
+        // Echoes are measured only on the guest clock. Half RTT estimates the
+        // return leg; smoothing filters asymmetric RTT spikes during playback.
+        const uint32_t estPos=nextPlaying ? advance(w.pos,w.len,sampleRtt/2) : w.pos;
+        uint32_t finalPos=estPos;
+
+        const bool samePlaying=hasClock && state.track==w.track && state.album==w.album &&
+                               ((state.flags & Playing)!=0) && nextPlaying &&
+                               fresh(now,arrival,HoldTtl);
+        if (samePlaying) {
+            const uint32_t prevPos=advance(state.pos,state.len,now-arrival);
+            const int64_t diff=static_cast<int64_t>(estPos)-static_cast<int64_t>(prevPos);
+            const uint64_t delta=static_cast<uint64_t>(diff<0 ? -diff : diff);
+            if (prevPos>=state.len || prevPos>=w.len || delta>=SeekSnapMs) {
+                finalPos=estPos;
+                minRtt=std::min(minRtt,sampleRtt);
+            } else {
+                if (sampleRtt<minRtt) minRtt=sampleRtt;
+                else minRtt=std::min<uint32_t>(sampleRtt,minRtt+2);
+
+                int64_t step=0;
+                if (sampleRtt<=minRtt+CleanJitterMs) step=diff/2;
+                else if (sampleRtt<=minRtt+MildJitterMs) step=diff/4;
+                else step=diff/10;
+                const int64_t blended=static_cast<int64_t>(prevPos)+step;
+                finalPos=static_cast<uint32_t>(std::clamp<int64_t>(blended,0,static_cast<int64_t>(w.len)));
+            }
+        } else {
+            minRtt=sampleRtt;
+        }
+
+        accepted=w.echo;
+        arrival=now;
+        rtt=sampleRtt;
+        if (finalPos>=w.len) {
+            state={}; minRtt=0; hasClock=false;
+            return true;
+        }
+        state=w;
+        state.pos=finalPos;
+        hasClock=nextPlaying;
         return true;
     }
     void project(Tick now,Lane& lane) {
         lane.track=lane.album=0; lane.rtt=lane.position=lane.duration=0;
         lane.flags&=~(Enabled|Playing);
-        if (!inside || !fresh(now,arrival,1800) || !state.track) { state={}; return; }
-        // Echoes are measured only on the guest clock. Half RTT is an estimate
-        // of the return leg, not a bound on error for an asymmetric link.
-        const auto elapsed=(state.flags&Playing)? now-arrival+rtt/2:0;
+        if (!inside || !fresh(now,arrival,HoldTtl) || !state.track) {
+            state={}; minRtt=0; hasClock=false;
+            return;
+        }
+        // state.pos is already half-RTT compensated at arrival.
+        const auto elapsed=(state.flags&Playing)? now-arrival:0;
         const auto pos=advance(state.pos,state.len,elapsed);
-        if (pos>=state.len) { state={}; return; }
+        if (pos>=state.len) {
+            state={}; minRtt=0; hasClock=false;
+            return;
+        }
         lane.rtt=rtt; lane.position=pos; lane.duration=state.len; lane.track=state.track; lane.album=state.album;
         lane.flags|=state.flags;
     }

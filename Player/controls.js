@@ -18,13 +18,15 @@
       const key=item(a.getAttribute('href'));
       if (!key) continue;
       if (song && (song.Id!==key.Id || (song.Album && key.Album && song.Album!==key.Album))) return null;
-      song={...key,Title:(a.textContent || a.getAttribute('title') || '').trim().slice(0,150)};
+      const title=(a.textContent || a.getAttribute('title') || '').trim().slice(0,150);
+      song={Id:key.Id,Album:key.Album || song?.Album || 0,Title:title || song?.Title || ''};
     }
     return song;
   }
   const session=navigator.mediaSession;
   const actions=new Map();
-  let anchor=null, lastCall=0, leased=false, identity='', seenAt=0;
+  let anchor=null, lastCall=0, leased=false, identity='', seenAt=0, pausedAt=0;
+  let sliderMark={key:'',sec:-1,at:0};
   // Observe only the standard Media Session timeline and reuse the actions the player itself enables.
   if(session) {
     const setAction=session.setActionHandler.bind(session);
@@ -39,8 +41,9 @@
       session.setPositionState=(s)=>{
         setPosition(s);
         const p=s?.position,d=s?.duration;
+        const rate=Number.isFinite(s?.playbackRate) && s.playbackRate>0 ? s.playbackRate : 1;
         anchor=Number.isFinite(p) && Number.isFinite(d) && p>=0 && p<=d && d>0 && d<=86400 ?
-          {p,d,at:performance.now(),title:session.metadata?.title || ''} : null;
+          {p,d,rate,at:performance.now(),title:session.metadata?.title || ''} : null;
       };
     }
   }
@@ -61,12 +64,11 @@
   const likeButton = (root) => select(root, 'button[aria-label="Нравится"], button[aria-label="Like"], [data-test-id="LIKE_BUTTON"]');
   function authRequired(root, song) {
     if (song?.Id || document.readyState === 'loading') return false;
-    const explicit = select(document, '[data-test-id="UNAUTHORIZED_BUTTON"], a[href*="passport.yandex."], button[data-test-id*="LOGIN"], a[data-test-id*="LOGIN"]');
+    const explicit = select(document,
+      '[data-test-id="UNAUTHORIZED_BUTTON"], [class*="UnauthorizedBar_root__"], [class*="unauthorizedBar__"], button[data-test-id*="LOGIN"], a[data-test-id*="LOGIN"], a[href*="passport.yandex.ru/auth"], a[href*="passport.yandex.com/auth"], a[href*="id.yandex.ru/auth"]');
     if (explicit && visible(explicit)) return true;
-    if (!root) {
-      const btn = [...document.querySelectorAll('a,button')].find(el => visible(el) && /^(Войти|Sign in|Log in)$/i.test((el.textContent || '').trim()));
-      if (btn) return true;
-    }
+    const btn = [...document.querySelectorAll('a,button')].find(el => visible(el) && /^(Войти|Sign in|Log in)$/i.test((el.textContent || '').trim()));
+    if (btn) return true;
     return false;
   }
   function knob(root,id) {
@@ -84,42 +86,70 @@
     return true;
   }
   function level(root,percent) {
-    const volume=knob(root,'CHANGE_VOLUME_SLIDER') || select(root,'input[type=range][aria-label="Управление громкостью"],input[type=range][aria-label*="volume" i]');
+    const volume=knob(root,'CHANGE_VOLUME_SLIDER') || select(root,'input[type=range][aria-label="Управление громкостью"],input[type=range][class*="ChangeVolume_slider__"],input[type=range][aria-label*="volume" i]');
     if (!Number.isInteger(percent) || percent<0 || percent>100 || !volume || ![1,100].includes(+volume.max) || +volume.min!==0) return false;
     const wanted=percent*(+volume.max)/100;
-    if(Math.abs(+volume.value-wanted)<0.001) return true;
+    if(Math.abs(+volume.value-wanted)<0.015*(+volume.max)) return true;
     setRange(volume,wanted);return false; // require read-back on another tick
   }
   function read(percent) {
     const root=bar(),page=item(location.href),song=current(root);
     const now=performance.now(),key=`${song?.Id}:${song?.Album}`;
-    if(key!==identity) { identity=key;seenAt=now; }
+    if(key!==identity) { identity=key;seenAt=now;sliderMark={key:'',sec:-1,at:0}; }
     const playing=session?.playbackState==='playing';
+    if(!playing) { pausedAt=now;sliderMark={key:'',sec:-1,at:0}; }
     let position=0,duration=0,reliable=false,observed=0;
+    let hasAnchor=false,anchorPos=0,anchorObs=0,anchorAge=-1;
     if(anchor && anchor.at>=seenAt-180 && anchor.title===(session.metadata?.title||'')) {
-      const age=now-anchor.at;
-      duration=anchor.d;observed=anchor.p;
-      position=anchor.p+(playing ? Math.min(1100,Math.max(0,age))/1000:0);
-      reliable=age>=0 && (!playing || age<1150);
+      duration=anchor.d;
+      anchorAge=now-anchor.at;
+      if(anchorAge>=0 && (!playing || anchor.at>=pausedAt)) {
+        anchorObs=anchor.p;
+        anchorPos=Math.min(duration,anchor.p+(playing ? anchorAge/1000*anchor.rate : 0));
+        hasAnchor=true;
+      }
     }
     const slider=timeline(root);
     const end=select(root,'[data-test-id="TIMECODE_TIME_END"]')?.textContent?.trim() || '';
     const total=/^\d{1,2}:\d\d(?::\d\d)?$/.test(end) ? end.split(':').reduce((s,n)=>s*60+Number(n),0) : 0;
     if(!duration && total>1) duration=total;
     if(!duration && +slider?.max>1 && +slider.max!==100 && +slider.max<=86400) duration=+slider.max;
+    let hasSlider=false,seconds=0,sliderInterp=0;
     if(slider && duration>0 && +slider.max>0 && +slider.value>=0 && +slider.value<=+slider.max) {
       const max=+slider.max;
       if (Math.abs(max-duration)<1.1 || max===1 || max===100 || Math.abs(max-duration*1000)<1100) {
-        const seconds=+slider.value/max*duration;
-        if(!reliable || Math.abs(seconds-position)>1.1) {position=seconds;observed=seconds;}
-        reliable=true;
+        seconds=+slider.value/max*duration;
+        hasSlider=true;
+        if(playing) {
+          if(sliderMark.key!==key || sliderMark.sec<0 ||
+             seconds<sliderMark.sec-0.2 || Math.abs(seconds-sliderMark.sec)>2.5 ||
+             Math.abs(seconds-sliderMark.sec)>0.001) {
+            sliderMark={key,sec:seconds,at:now};
+          }
+          const sliderAge=Math.max(0,now-sliderMark.at);
+          sliderInterp=sliderAge<2200 ? Math.min(duration,sliderMark.sec+sliderAge/1000) : sliderMark.sec;
+        } else {
+          sliderInterp=seconds;
+        }
+      }
+    }
+    if(hasSlider) {
+      observed=seconds;
+      position=(hasAnchor && Math.abs(anchorPos-sliderInterp)<=1.5) ? anchorPos : sliderInterp;
+      reliable=true;
+    } else {
+      sliderMark={key:'',sec:-1,at:0};
+      if(hasAnchor) {
+        observed=anchorObs;
+        position=playing ? Math.min(duration,anchor.p+Math.min(2500,anchorAge)/1000*anchor.rate) : anchor.p;
+        reliable=!playing || anchorAge<2500;
       }
     }
     const artist=(session?.metadata?.artist || '').trim().slice(0,150);
     const liked=likeButton(root)?.getAttribute('aria-pressed')==='true';
     const auth=authRequired(root,song);
     return {Id:song?.Id||0,Album:song?.Album||0,Title:song?.Title || session?.metadata?.title?.slice(0,150) || '',
-      Artist:artist,Liked:liked,AuthRequired:auth,
+      Artist:artist,Liked:liked,AuthRequired:auth,DesktopBar:!!root,
       Position:Math.round(position*1000),Duration:Math.round(duration*1000),Playing:playing,Reliable:reliable && !!song,
       Page:page?.Id||0,PageAlbum:page?.Album||0,Ready:document.readyState!=='loading' && !!(root || select(document,'main,[data-test-id="TRACK_PAGE"]') || location.pathname.startsWith('/collection')),
       Level:percent<0 ? false : level(root,percent),Superb:superb,Observed:Math.round(observed*1000)};

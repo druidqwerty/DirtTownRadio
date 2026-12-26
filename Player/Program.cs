@@ -70,7 +70,7 @@ internal sealed class ConsoleWindow : Form
     private readonly Icon trayIcon, windowIcon;
 
     private readonly CheckBox consent, autoLaunch, autoConnect;
-    private readonly Label mode, syncBadge, track, state, level, quality, hotkeyHint;
+    private readonly Label mode, syncBadge, track, state, level, quality, hotkeyHint, guide;
     private readonly Button arm, mute, duck, like, prev, pause, next, resync, apply, library;
     private readonly Button historyBtn, diagBtn, settingsBtn;
     private readonly TrackBar slider;
@@ -238,7 +238,7 @@ internal sealed class ConsoleWindow : Form
             await radio.ShowPlayer(false);
         });
 
-        Caption("Войдите в Яндекс Музыку. Хост выбирает трек в этом окне.\nГостям не нужен общий плейлист или скачанные песни.", 20, 444, 536, 34, 9f, Paper);
+        guide = Caption("Войдите в Яндекс Музыку. Хост выбирает трек в этом окне.\nГостям не нужен общий плейлист или скачанные песни.", 20, 444, 536, 34, 9f, Paper);
 
         // Consent + AutoStart + AutoConnect checkboxes
         const string promise = "Я вошёл и разрешаю радио управлять моей библиотекой:\nвключать трек хоста, менять позицию и громкость,\nвыбирать качество «Превосходное».";
@@ -696,9 +696,20 @@ internal sealed class ConsoleWindow : Form
             mode.Text = radio.Info.Length == 0 ? "ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ" : radio.Info.ToUpperInvariant();
         }
 
+        bool signedIn = radio.Player != null && radio.Ready && !radio.AuthRequired && (radio.AuthChecked || radio.Enabled);
+        guide.Text = signedIn
+            ? "Вход в Яндекс Музыку выполнен. Хост выбирает трек в окне плеера.\nГостям не нужен общий плейлист или скачанные песни."
+            : "Войдите в Яндекс Музыку. Хост выбирает трек в этом окне.\nГостям не нужен общий плейлист или скачанные песни.";
+
         UpdateSyncBadge();
         track.Text = string.IsNullOrWhiteSpace(radio.DisplayTitle) ? radio.Title : radio.DisplayTitle;
-        state.Text = autoStatusOverride ?? radio.Status;
+        if (autoStatusOverride != null) {
+            state.Text = autoStatusOverride;
+        } else if (!on && signedIn && radio.DesktopBar && consent.Checked) {
+            state.Text = "Готово к подключению • нажмите «Подключить радио»";
+        } else {
+            state.Text = radio.Status;
+        }
     }
 
     private void UpdateSyncBadge()
@@ -709,8 +720,19 @@ internal sealed class ConsoleWindow : Form
             return;
         }
         if (!radio.Enabled) {
-            syncBadge.Text = "● ОТКЛЮЧЕНО";
-            syncBadge.ForeColor = InfoGray;
+            if (radio.Player != null && radio.AuthRequired) {
+                syncBadge.Text = "● НУЖЕН ВХОД";
+                syncBadge.ForeColor = Accent;
+            } else if (radio.Player != null && radio.Ready && radio.AuthChecked) {
+                syncBadge.Text = radio.DesktopBar ? "● ВХОД ВЫПОЛНЕН" : "● УЗКОЕ ОКНО";
+                syncBadge.ForeColor = radio.DesktopBar ? OkGreen : Accent;
+            } else if (radio.Player != null) {
+                syncBadge.Text = "● ЗАГРУЗКА…";
+                syncBadge.ForeColor = Accent;
+            } else {
+                syncBadge.Text = "● ОТКЛЮЧЕНО";
+                syncBadge.ForeColor = InfoGray;
+            }
             return;
         }
         string sign = radio.DriftMs >= 0 ? "+" : "";

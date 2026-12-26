@@ -14,7 +14,7 @@ internal sealed class Radio
 {
     internal const uint ExpectedAdapterVersion = 0x00030000u;
     private const int MaxHistoryEntries = 50;
-    private const int LevelGraceMs = 600;
+    private const int LevelGraceMs = 1200;
     private const int FadeInDurationMs = 350;
     private const int SilenceWarningDelayMs = 5000;
 
@@ -85,6 +85,7 @@ internal sealed class Radio
     public bool Ready => player?.Active == true;
     public bool AuthRequired => authRequired || player?.AuthPage == true;
     public bool AuthChecked { get; private set; }
+    public bool DesktopBar { get; private set; } = true;
     public bool TrackLiked { get; private set; }
     public SyncState SyncHealth => Enabled ? tuner.Health : SyncState.Idle;
     public int DriftMs => Enabled ? tuner.DriftMs : 0;
@@ -196,7 +197,7 @@ internal sealed class Radio
         try {
             if (minimizedNoActivate) next.ShowBackground();
             else next.Show();
-            Status = "Войдите в свою библиотеку в окне Яндекса";
+            Status = "Загружаю Яндекс Музыку…";
             log.Write("player", minimizedNoActivate ? "Opening Yandex Music (background)" : "Opening Yandex Music");
             await next.InitializeAsync();
         } catch (Exception ex) {
@@ -250,6 +251,7 @@ internal sealed class Radio
         TrackLiked = false;
         authRequired = false;
         AuthChecked = false;
+        DesktopBar = true;
         HasFreshFrame = false;
         InVehicle = false;
         HasHostProgram = false;
@@ -372,12 +374,17 @@ internal sealed class Radio
             if (player.AuthPage) {
                 if (!authRequired) log.Write("auth", "Yandex passport auth page detected");
                 authRequired = true;
+                AuthChecked = false;
                 Status = "Требуется вход в Яндекс Музыку";
                 return;
             }
+            if (!player.Active) {
+                if (!authRequired) Status = "Загружаю Яндекс Музыку…";
+                return;
+            }
             long nowIdle = Now;
-            if (player.Active && !sampling && nowIdle >= nextRead) {
-                nextRead = nowIdle + 500;
+            if (!sampling && nowIdle >= nextRead) {
+                nextRead = nowIdle + 400;
                 _ = ProbeAuth(player, serial, player.Generation);
             }
             return;
@@ -403,11 +410,13 @@ internal sealed class Radio
                 Silence();
                 broadcast = null;
                 bridge.Write(0);
-                if (boundPid != 0 && now - heartbeat > 3500) {
+                if (boundPid != 0 && now - heartbeat > 30000) {
                     Disconnect("Потеряна связь с игрой. Подключите радио заново.");
                     return;
                 }
-                Status = "Нет кадра игры. Проверьте установку WINMM.dll версии 2.";
+                Status = boundPid != 0
+                    ? "Идёт загрузка Dirt Town… Жду кадр игры."
+                    : "Нет кадра игры. Проверьте установку WINMM.dll версии 2.";
                 return;
             }
 
@@ -478,7 +487,7 @@ internal sealed class Radio
 
             if (!Ready || eff <= 0 || !mixer.CanHear(boundPid, player.Generation, f, now, eff, Enabled, EffectiveMuted, Paused))
                 Silence();
-            if (!Ready || !f.NeedsHost || Paused || now - sampledAt > 350) broadcast = null;
+            if (!Ready || !f.NeedsHost || Paused || now - sampledAt > 750) broadcast = null;
             if (broadcast == null) bridge.Write(now, role);
             else bridge.Write(sampledAt, role, broadcast);
 
@@ -540,9 +549,24 @@ internal sealed class Radio
             if (Enabled || player != p || run != serial || p.IsDisposed || epoch != p.Generation || !p.Active || t == null) return;
             bool needAuth = t.AuthRequired || p.AuthPage;
             if (needAuth && !authRequired) log.Write("auth", "Yandex Music requires login");
+            else if (!needAuth && t.Ready && (authRequired || !AuthChecked)) log.Write("auth", "Yandex Music session authenticated");
             authRequired = needAuth;
-            if (t.Ready) AuthChecked = true;
-            if (needAuth) Status = "Требуется вход в Яндекс Музыку";
+            DesktopBar = t.DesktopBar || !p.IsNarrowViewport;
+            if (needAuth) {
+                AuthChecked = false;
+                Status = "Требуется вход в Яндекс Музыку";
+            } else if (t.Ready) {
+                AuthChecked = true;
+                if (!string.IsNullOrWhiteSpace(t.Title)) {
+                    Title = t.Title.Trim();
+                    Artist = t.Artist?.Trim() ?? string.Empty;
+                    DisplayTitle = t.DisplayTitle;
+                    TrackLiked = t.Liked;
+                }
+                Status = DesktopBar
+                    ? "Вход выполнен. Подтвердите согласие и нажмите «Подключить радио»."
+                    : "Окно Яндекс Музыки слишком узкое — расширьте его до десктопного плеера.";
+            }
         } catch (Exception) {
             // Non-fatal while idle before Arm().
         } finally {
@@ -585,6 +609,9 @@ internal sealed class Radio
 
             bool prevAuth = authRequired;
             authRequired = t.AuthRequired || p.AuthPage;
+            DesktopBar = t.DesktopBar || !p.IsNarrowViewport;
+            if (authRequired) AuthChecked = false;
+            else if (t.Ready) AuthChecked = true;
             if (authRequired && !prevAuth) log.Write("auth", "Yandex Music requires login");
 
             Title = string.IsNullOrWhiteSpace(t.Title) ? "Яндекс Музыка" : t.Title.Trim();
@@ -660,7 +687,26 @@ internal sealed class Radio
                     // Seamless volume/fade-in transition: keep audio uninterrupted during brief read-back window.
                     if (levelMismatchSince == 0) levelMismatchSince = now;
                     if (now - levelMismatchSince > LevelGraceMs) {
-                        log.Write("warn", "Volume level read-back timed out (>600ms), silencing");
+                        log.Write("warn", $"Volume level read-back timed out (>{LevelGraceMs}ms), silencing");
+                        Silence();
+                    }
+                } else {
+                    Silence();
+                }
+            } else if (d.Command == Command.Seek && !EffectiveMuted && currentEff > 0 && !Paused && !p.Muted &&
+                       t.Matches(f) && t.Valid && t.Playing && f.HasProgram(now) && f.Seated) {
+                // Keep audio uninterrupted during smooth in-track resync seek while safety invariants hold.
+                if (levelConfirmed) {
+                    levelMismatchSince = 0;
+                    mixer.Grant(boundPid, epoch, f, t, currentEff, now);
+                    if (!mixer.CanHear(boundPid, epoch, bridge.Read(), Now, currentEff, Enabled, EffectiveMuted, Paused)) {
+                        Silence();
+                    }
+                } else if (mixer.Extend(boundPid, epoch, f, t, currentEff, now) &&
+                           mixer.CanHear(boundPid, epoch, bridge.Read(), Now, currentEff, Enabled, EffectiveMuted, Paused)) {
+                    if (levelMismatchSince == 0) levelMismatchSince = now;
+                    if (now - levelMismatchSince > LevelGraceMs) {
+                        log.Write("warn", $"Volume level read-back timed out (>{LevelGraceMs}ms), silencing");
                         Silence();
                     }
                 } else {
@@ -673,6 +719,7 @@ internal sealed class Radio
             Status = d.Command switch
             {
                 _ when AuthRequired => "Требуется вход в Яндекс Музыку",
+                Command.Listen when !t.DesktopBar && p.IsNarrowViewport && p.Muted => "Окно Яндекс Музыки слишком узкое — расширьте его для управления громкостью.",
                 Command.Listen when !levelConfirmed && p.Muted => "Не удалось подтвердить громкость. Звук закрыт.",
                 Command.Listen when EffectiveMuted || currentEff == 0 => "Звук выключен",
                 Command.Listen when Ducked => $"Приглушено ({currentEff}%)   {TimeSpan.FromMilliseconds(t.Position):m\\:ss} / {TimeSpan.FromMilliseconds(t.Duration):m\\:ss}",
@@ -775,6 +822,8 @@ internal sealed class Radio
             checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Info, "Окно плеера не открыто"));
         } else if (AuthRequired) {
             checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Warn, "Требуется вход в аккаунт Яндекс Музыки"));
+        } else if (Ready && !DesktopBar) {
+            checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Warn, "Узкое (мобильное) окно плеера — расширьте окно Яндекс Музыки"));
         } else if (Ready) {
             checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Ok, $"Готов • {DisplayTitle}"));
         } else {

@@ -14,28 +14,103 @@ namespace DirtRadio;
 internal sealed class Yandex : Form
 {
     internal const string Origin="https://music.yandex.ru";
-    private readonly WebView2 view=new(){Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(25,29,32)};
+    private readonly WebView2 view=new(){Dock=DockStyle.None,DefaultBackgroundColor=Color.FromArgb(25,29,32)};
     private CoreWebView2? web;
-    private bool loaded,startMinimized;
+    private bool loaded,startMinimized,normalSizedOnce;
     private int generation;
+    private Size lastDesktopClient;
     public bool Active => !IsDisposed && web!=null && loaded && Music(web.Source);
     public bool AuthPage => !IsDisposed && web!=null && Uri.TryCreate(web.Source,UriKind.Absolute,out var u) &&
         u.Host is "passport.yandex.ru" or "passport.yandex.com" or "id.yandex.ru" or "oauth.yandex.ru" or "sso.passport.yandex.ru";
     public int Generation=>generation;
     public bool Muted => web?.IsMuted ?? true;
+    public bool IsNarrowViewport => !IsDisposed && view.Width > 0 && view.Width / Math.Max(1.0, DeviceDpi / 96.0) < 768.0;
     public event Action? InvalidatedPlayer;
     protected override bool ShowWithoutActivation => startMinimized;
+
+    internal static (Size Client, Size MinSize) ComputeDesktopSizes(int dpi, Rectangle workingArea)
+    {
+        double scale = Math.Max(1.0, dpi / 96.0);
+        int maxW = Math.Max(400, workingArea.Width - 40);
+        int maxH = Math.Max(360, workingArea.Height - 60);
+        // Keep >= 900 CSS px minimum (Yandex Music desktop layout breakpoint is 768 CSS px).
+        int targetW = Math.Min((int)Math.Ceiling(1160 * scale), maxW);
+        int targetH = Math.Min((int)Math.Ceiling(720 * scale), maxH);
+        int minW = Math.Min((int)Math.Ceiling(900 * scale), maxW);
+        int minH = Math.Min((int)Math.Ceiling(520 * scale), maxH);
+        return (new Size(targetW, targetH), new Size(minW, minH));
+    }
+
     public Yandex()
     {
-        Text="Dirt Town Radio  /  Яндекс Музыка"; ClientSize=new Size(1150,735);
-        StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(730,510);
+        SuspendLayout();
+        Text="Dirt Town Radio  /  Яндекс Музыка";
+        StartPosition=FormStartPosition.CenterScreen;
+        var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1040);
+        var (client, minSize) = ComputeDesktopSizes(DeviceDpi, wa);
+        ClientSize = client;
+        MinimumSize = minSize;
+        lastDesktopClient = client;
+        view.Bounds = new Rectangle(Point.Empty, client);
         Controls.Add(view);
-        Resize+=(_,_)=>{if(WindowState!=FormWindowState.Minimized) startMinimized=false;};
+        Resize+=(_,_)=>{
+            if(WindowState!=FormWindowState.Minimized) {
+                startMinimized=false;
+                if(!normalSizedOnce && IsHandleCreated) ApplyDesktopBounds(resizeIfFirst: true);
+                else SyncViewBounds();
+            }
+        };
+        ResumeLayout(false);
     }
+
+    private void SyncViewBounds()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        if (ClientSize.Width >= 200 && ClientSize.Height >= 200) {
+            lastDesktopClient = ClientSize;
+            view.Bounds = ClientRectangle;
+        }
+    }
+
+    private void ApplyDesktopBounds(bool resizeIfFirst)
+    {
+        var wa = Screen.FromControl(this).WorkingArea;
+        var (client, minSize) = ComputeDesktopSizes(DeviceDpi, wa);
+        MinimumSize = minSize;
+        if (resizeIfFirst && !normalSizedOnce) {
+            lastDesktopClient = client;
+            if (WindowState != FormWindowState.Minimized) {
+                normalSizedOnce = true;
+                ClientSize = client;
+                int x = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+                int y = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+                Location = new Point(x, y);
+            }
+            view.Bounds = new Rectangle(Point.Empty, client);
+        } else {
+            SyncViewBounds();
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDesktopBounds(resizeIfFirst: true);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ApplyDesktopBounds(resizeIfFirst: false);
+    }
+
     public void ShowBackground()
     {
         if(IsDisposed) return;
         startMinimized=true;
+        if (lastDesktopClient.Width >= 200 && lastDesktopClient.Height >= 200) {
+            view.Bounds = new Rectangle(Point.Empty, lastDesktopClient);
+        }
         WindowState=FormWindowState.Minimized;
         if(!Visible) Show();
     }
@@ -45,6 +120,8 @@ internal sealed class Yandex : Form
         startMinimized=false;
         if(!Visible) Show();
         WindowState=FormWindowState.Normal;
+        if(!normalSizedOnce) ApplyDesktopBounds(resizeIfFirst: true);
+        else SyncViewBounds();
         Activate();
     }
     private static bool Trusted(Uri u) => u.Scheme==Uri.UriSchemeHttps && u.IsDefaultPort && string.IsNullOrEmpty(u.UserInfo);

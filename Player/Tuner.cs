@@ -18,7 +18,8 @@ internal sealed record Track(
     int Observed = -1,
     string Artist = "",
     bool Liked = false,
-    bool AuthRequired = false)
+    bool AuthRequired = false,
+    bool DesktopBar = true)
 {
     public static bool Ids(ulong id, ulong album) => id is > 0 and <= 999999999999 && album <= 999999999999;
     public bool Valid => Ids(Id, Album) && Reliable && Duration is >= 1000 and <= 86400000 && Position >= 0 && Position < Duration;
@@ -45,22 +46,28 @@ internal readonly record struct Decision(Command Command, long Target = 0);
 // Decisions have no side effects on the player. Only the UI thread may commit an action, after re-reading the game frame.
 internal sealed class Tuner
 {
-    private const int InitialDriftThresholdMs = 220;
-    private const int DeadbandMs = 350;
-    private const int SoftDriftThresholdMs = 550;
-    private const int HardDriftThresholdMs = 1200;
-    private const int MinSeekBackoffMs = 1500;
-    private const int MaxSeekBackoffMs = 2500;
-    private const int StallTimeoutMs = 4000;
-    private const int StallCooldownMs = 5000;
+    private const int ForceResyncThresholdMs = 220;
+    private const int InitialDriftThresholdMs = 650;
+    private const int DeadbandMs = 1000;
+    private const int SoftDriftThresholdMs = 1800;
+    private const int SoftDriftHoldMs = 2500;
+    private const int HardDriftThresholdMs = 3500;
+    private const int MinSeekBackoffMs = 6000;
+    private const int MaxSeekBackoffMs = 15000;
+    private const int SeekBackoffStepMs = 3000;
+    private const int StableResetMs = 10000;
+    private const int PostSeekGraceMs = 2500;
+    private const int MotionWindowMs = 2400;
+    private const int StallTimeoutMs = 6000;
+    private const int StallCooldownMs = 7000;
     private const int MaxStallRecoveries = 2;
     private const int MaxSelectAttempts = 3;
     private const int MissingTimeoutMs = 20000;
 
     private ulong seen, album, target, targetAlbum, held;
     private long anchor, lastMovement, lastRequest, selectionAt, firstRequest;
-    private long lastSeekAt, stableListenSince, stallSince, lastStallRecoveryAt;
-    private int position, attempts, driftStreak, consecutiveSeeks, stallObserved = -1, stallRecoveryAttempts;
+    private long lastSeekAt, postSeekGraceUntil, softDriftSince, stableListenSince, stallSince, lastStallRecoveryAt;
+    private int position, attempts, hardDriftStreak, consecutiveSeeks, stallObserved = -1, stallRecoveryAttempts;
     private bool active, manual, inSync, stallRecoveryPending, awaitingStallRestart;
 
     public bool Paused => manual;
@@ -78,8 +85,10 @@ internal sealed class Tuner
         ForceResyncPending = true;
         lastRequest = 0;
         lastSeekAt = 0;
+        postSeekGraceUntil = 0;
         consecutiveSeeks = 0;
-        driftStreak = 0;
+        softDriftSince = 0;
+        hardDriftStreak = 0;
         firstRequest = 0;
         selectionAt = 0;
         attempts = 0;
@@ -109,9 +118,9 @@ internal sealed class Tuner
         target = targetAlbum = 0;
         attempts = 0;
         firstRequest = selectionAt = lastRequest = 0;
-        lastSeekAt = stableListenSince = 0;
+        lastSeekAt = postSeekGraceUntil = softDriftSince = stableListenSince = 0;
         inSync = false;
-        driftStreak = 0;
+        hardDriftStreak = 0;
         consecutiveSeeks = 0;
         stallObserved = -1;
         stallSince = 0;
@@ -137,7 +146,7 @@ internal sealed class Tuner
             anchor = now; position = actual; lastMovement = 0; return false;
         }
         if (actual > position) { lastMovement = anchor = now; position = actual; }
-        return lastMovement > 0 && now - lastMovement <= 1150;
+        return lastMovement > 0 && now - lastMovement <= MotionWindowMs;
     }
 
     public void Sent(Command cmd, long now)
@@ -154,19 +163,27 @@ internal sealed class Tuner
             stallObserved = -1;
             awaitingStallRestart = true;
             inSync = false;
+            postSeekGraceUntil = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             ForceResyncPending = true;
             ResetMotion();
         }
         if (cmd == Command.Start) {
             awaitingStallRestart = false;
         }
+        bool keepSyncedSeek = false;
         if (cmd == Command.Seek) {
+            bool wasInSync = inSync && !ForceResyncPending;
+            keepSyncedSeek = wasInSync;
             ForceResyncPending = false;
-            driftStreak = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             lastSeekAt = now;
+            postSeekGraceUntil = now + PostSeekGraceMs;
             consecutiveSeeks = Math.Min(consecutiveSeeks + 1, 10);
             stableListenSince = 0;
-            inSync = false;
+            inSync = wasInSync;
         }
         if (cmd is Command.Open or Command.Select) {
             ForceResyncPending = false;
@@ -174,7 +191,8 @@ internal sealed class Tuner
             if (cmd == Command.Select) { attempts++; selectionAt = now; }
             else selectionAt = 0;
         }
-        if (cmd is Command.Seek or Command.Next or Command.Previous or Command.Start or Command.Open or Command.Select)
+        if ((cmd == Command.Seek && !keepSyncedSeek) ||
+            cmd is Command.Next or Command.Previous or Command.Start or Command.Open or Command.Select)
             ResetMotion();
     }
 
@@ -247,7 +265,9 @@ internal sealed class Tuner
         if (!f.HasProgram(now)) {
             DriftMs = 0;
             inSync = false;
-            driftStreak = 0;
+            postSeekGraceUntil = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             stallSince = 0;
             stallObserved = -1;
             Health = SyncState.Waiting;
@@ -266,7 +286,9 @@ internal sealed class Tuner
         if (!t.Matches(f)) {
             DriftMs = 0;
             inSync = false;
-            driftStreak = 0;
+            postSeekGraceUntil = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             stallSince = 0;
             stallObserved = -1;
             if (!t.Ready) {
@@ -304,7 +326,9 @@ internal sealed class Tuner
         if (desired >= f.Length - 400 || (t.Valid && t.Position >= t.Duration - 400 && desired >= f.Length - 700)) {
             DriftMs = 0;
             inSync = false;
-            driftStreak = 0;
+            postSeekGraceUntil = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             stallSince = 0;
             stallObserved = -1;
             Health = SyncState.Waiting;
@@ -313,7 +337,8 @@ internal sealed class Tuner
 
         if (!t.Playing) {
             DriftMs = t.Valid ? (int)Math.Clamp(t.Position - desired, int.MinValue, int.MaxValue) : 0;
-            driftStreak = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             stallSince = 0;
             stallObserved = -1;
             Health = SyncState.Adjusting;
@@ -329,6 +354,10 @@ internal sealed class Tuner
         long diff = t.Position - desired;
         DriftMs = (int)Math.Clamp(diff, int.MinValue, int.MaxValue);
         long absDrift = Math.Abs(diff);
+
+        int rttMargin = Math.Clamp(f.Rtt, 0, 1000);
+        int effectiveSoftMs = Math.Max(DeadbandMs, SoftDriftThresholdMs + rttMargin);
+        int effectiveHardMs = Math.Max(HardDriftThresholdMs, effectiveSoftMs + 1500);
 
         // Track Observed progress to detect buffering stalls even when Position is extrapolated.
         int actualObserved = t.Observed < 0 ? t.Position : t.Observed;
@@ -350,18 +379,30 @@ internal sealed class Tuner
 
         long seekBackoff = lastSeekAt == 0
             ? 0
-            : Math.Min(MaxSeekBackoffMs, MinSeekBackoffMs + Math.Max(0, consecutiveSeeks - 1) * 500L);
+            : Math.Min(MaxSeekBackoffMs, MinSeekBackoffMs + Math.Max(0, consecutiveSeeks - 1) * (long)SeekBackoffStepMs);
+        bool inPostSeekGrace = postSeekGraceUntil > 0 && now < postSeekGraceUntil;
         bool seekReady = ForceResyncPending
             ? (lastRequest == 0 || now - lastRequest >= 350)
-            : (cooled && (lastSeekAt == 0 || now - lastSeekAt >= seekBackoff));
+            : (cooled && !inPostSeekGrace && (lastSeekAt == 0 || now - lastSeekAt >= seekBackoff));
 
         if (!inSync || ForceResyncPending) {
-            if (absDrift > InitialDriftThresholdMs) {
+            int entryThreshold = ForceResyncPending ? ForceResyncThresholdMs : InitialDriftThresholdMs;
+            if (absDrift > entryThreshold) {
+                if (!ForceResyncPending && lastSeekAt > 0 && !inPostSeekGrace && absDrift <= effectiveSoftMs && moving) {
+                    inSync = true;
+                    softDriftSince = 0;
+                    hardDriftStreak = 0;
+                    if (stableListenSince == 0) stableListenSince = now;
+                    stallRecoveryAttempts = 0;
+                    Health = SyncState.Synced;
+                    return new(Command.Listen);
+                }
                 stableListenSince = 0;
-                Health = absDrift > HardDriftThresholdMs ? SyncState.Desynced : SyncState.Adjusting;
+                Health = absDrift > effectiveHardMs ? SyncState.Desynced : SyncState.Adjusting;
                 return seekReady ? new(Command.Seek, desired) : quiet;
             }
-            driftStreak = 0;
+            softDriftSince = 0;
+            hardDriftStreak = 0;
             if (!moving) {
                 Health = SyncState.Buffering;
                 return quiet;
@@ -369,42 +410,57 @@ internal sealed class Tuner
             inSync = true;
             ForceResyncPending = false;
             if (stableListenSince == 0) stableListenSince = now;
-            if (now - stableListenSince >= 2000) consecutiveSeeks = 0;
+            if (now - stableListenSince >= StableResetMs) consecutiveSeeks = 0;
             stallRecoveryAttempts = 0;
             Health = SyncState.Synced;
             return new(Command.Listen);
         }
 
-        // Confirmed synced playback: hysteresis protects against choppy audio on minor network jitter.
-        if (absDrift > HardDriftThresholdMs) {
-            driftStreak++;
+        // Confirmed synced playback: protect continuous audio across network jitter, backoff, grace, and brief slider pauses.
+        SyncState driftHealth = absDrift > effectiveHardMs ? SyncState.Desynced
+            : absDrift > effectiveSoftMs ? SyncState.Adjusting
+            : SyncState.Synced;
+
+        if (inPostSeekGrace) {
+            softDriftSince = 0;
+            hardDriftStreak = 0;
+            stableListenSince = 0;
+            Health = driftHealth;
+            return new(Command.Listen);
+        }
+
+        if (absDrift > effectiveHardMs) {
+            hardDriftStreak++;
+            if (softDriftSince == 0) softDriftSince = now;
             stableListenSince = 0;
             Health = SyncState.Desynced;
-            return seekReady ? new(Command.Seek, desired) : quiet;
+            return hardDriftStreak >= 2 && seekReady ? new(Command.Seek, desired) : new(Command.Listen);
         }
 
-        if (absDrift > SoftDriftThresholdMs) {
-            driftStreak++;
-            if (driftStreak >= 2) {
-                stableListenSince = 0;
-                Health = SyncState.Adjusting;
-                return seekReady ? new(Command.Seek, desired) : quiet;
-            }
+        hardDriftStreak = 0;
+
+        if (absDrift > effectiveSoftMs) {
+            if (softDriftSince == 0) softDriftSince = now;
+            stableListenSince = 0;
             Health = SyncState.Adjusting;
-            return moving ? new(Command.Listen) : quiet;
+            return now - softDriftSince >= SoftDriftHoldMs && seekReady ? new(Command.Seek, desired) : new(Command.Listen);
         }
 
-        // Within ±350 ms deadband (or hysteresis band <= 550 ms): do not seek.
-        driftStreak = 0;
+        // Within safe synced zone (<= effectiveSoftMs): never seek, keep audio flowing.
+        softDriftSince = 0;
         if (!moving) {
             stableListenSince = 0;
-            Health = SyncState.Buffering;
-            return quiet;
+            if (stallSince > 0 && now - stallSince > StallTimeoutMs) {
+                Health = SyncState.Buffering;
+                return quiet;
+            }
+            Health = SyncState.Synced;
+            return new(Command.Listen);
         }
         if (stableListenSince == 0) stableListenSince = now;
-        if (now - stableListenSince >= 2000) consecutiveSeeks = 0;
+        if (now - stableListenSince >= StableResetMs) consecutiveSeeks = 0;
         stallRecoveryAttempts = 0;
-        Health = absDrift <= DeadbandMs ? SyncState.Synced : SyncState.Adjusting;
+        Health = SyncState.Synced;
         return new(Command.Listen);
     }
 }

@@ -41,16 +41,17 @@ void airTests() {
     host.magic=Magic;host.role=static_cast<uint32_t>(Role::Host);host.album=1234;
     host.track=42;host.stamp=600000;host.duration=240000;host.position=73000;host.flags=Enabled|Playing;
     CHECK(guest.request(11,3000,true,ping)); CHECK(!guest.request(11,3200,true,ping));
-    CHECK(st.answer(20,ping,600060,host,reply)); CHECK(st.audible(600061));CHECK(!st.audible(601861));
+    CHECK(st.answer(20,ping,600060,host,reply)); CHECK(st.audible(600061));CHECK(st.audible(604560));CHECK(!st.audible(604561));
     CHECK(!guest.take(12,reply,3120)); CHECK(guest.take(11,reply,3120));CHECK(!guest.take(11,reply,3150));
     guest.project(3200,f);CHECK(f.track==42 && f.position==73200 && f.rtt==120);
-    f={};guest.project(5000,f);CHECK(!f.track);CHECK(!st.answer(20,ping,600065,host,reply));
+    f={};guest.project(8120,f);CHECK(f.track==42 && f.position==78120);
+    f={};guest.project(8121,f);CHECK(!f.track);CHECK(!st.answer(20,ping,600065,host,reply));
     CHECK(guest.request(11,3500,false,ping));CHECK(st.answer(20,ping,600560,host,reply));
     CHECK(!reply.track && !st.audible(600561));CHECK(!guest.take(11,reply,3610));
     CHECK(guest.request(11,3650,true,ping));CHECK(st.answer(20,ping,600710,host,reply));CHECK(guest.take(11,reply,3770));
     guest.project(3800,f);CHECK(f.position==73800);CHECK(guest.request(12,4000,true,ping));
     f={}; guest.project(4000,f);CHECK(f.track==0);CHECK(!guest.take(11,reply,4001));
-    CHECK(st.answer(20,ping,601000,host,reply));CHECK(!reply.track);CHECK(!guest.take(12,reply,5201));
+    CHECK(st.answer(20,ping,601000,host,reply));CHECK(!reply.track);CHECK(!guest.take(12,reply,7001));
     Wire w;w.echo=4;CHECK(!decode(&w,32,ping));CHECK(!decode(nullptr,sizeof(w),ping));CHECK(decode(&w,sizeof(w),ping));
     w.magic=0x31525444;CHECK(!decode(&w,sizeof(w),ping));w=reply;w.flags=0xffffffff;CHECK(!guest.take(12,w,4100));
     w=reply;w.track=1;w.len=10;CHECK(!guest.take(12,w,4100));
@@ -78,7 +79,9 @@ void mediaTests() {
     bad=p;bad.album=5;CHECK(!station.answer(3,bad,100011,song,decoded));
     CHECK(guest.take(1,r,2020));guest.project(2030,lane);
     CHECK(lane.track==MaxMediaId && lane.album==MaxMediaId && lane.position==1030);
-    guest.project(3821,lane); // Reuse the output to expose a stale ID or flags.
+    guest.project(7020,lane);
+    CHECK(lane.track==MaxMediaId && lane.album==MaxMediaId && lane.position==6020);
+    guest.project(7021,lane); // Reuse the output to expose a stale ID or flags.
     CHECK(!lane.track && !lane.album && !lane.position && !lane.duration && !lane.rtt && lane.flags==Inside);
     CHECK(!guest.state.track && !guest.state.album);
     CHECK(guest.request(1,4000,true,p));song.track=1;song.album=0;
@@ -250,9 +253,9 @@ void multiCarTests() {
     CHECK(hostSession.station.seatedCount(501240) == 1u);
     CHECK((hostLane.reserved & 0xFFu) == 1u && ((hostLane.reserved >> 8) & 0xFFu) == 2u);
     CHECK((hostLane.flags & Inside) == 0 && (hostLane.flags & Audience) != 0);
-    // Check 1800ms TTL expiry on seatedCount.
-    CHECK(hostSession.station.seatedCount(501240 + 1800) == 1u);
-    CHECK(hostSession.station.seatedCount(501240 + 1801) == 0u);
+    // Check 4500ms TTL expiry on seatedCount.
+    CHECK(hostSession.station.seatedCount(501240 + 4500) == 1u);
+    CHECK(hostSession.station.seatedCount(501240 + 4501) == 0u);
     flushToGuests(11280, 26280);
     busSender = guest1Id;
     g1 = guest1Session.project(false, 11300, 1);
@@ -275,4 +278,197 @@ void multiCarTests() {
     Lane defaultPeersLane = hostSession.project(false, 501840);
     CHECK(defaultPeersLane.tail[0] == AdapterVersion && defaultPeersLane.reserved == 0u);
 }
-int main(){seatTests();airTests();mediaTests();asymmetricTests();multiCarTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}
+void jitterAndOutageTests() {
+    auto absDiff = [](uint32_t a, uint32_t b) -> uint32_t { return a >= b ? a - b : b - a; };
+
+    // (a) Asymmetric RTT spike (80 ms -> 700 ms -> 80 ms) in both directions shifts projection < 100 ms (not 310 ms).
+    for (bool outboundSpike : {true, false}) {
+        Station station; Receiver guest; Wire ping, reply; Lane media{}, lane{};
+        media.magic = Magic; media.role = static_cast<uint32_t>(Role::Host);
+        media.track = 701; media.album = 88; media.duration = 240000; media.flags = Enabled | Playing;
+        const Tick hostOrigin = 900000, guestOrigin = 10000;
+        const uint32_t basePos = 30000;
+
+        // Clean 80 ms baseline (40 + 40).
+        media.stamp = hostOrigin; media.position = basePos;
+        CHECK(guest.request(1, guestOrigin, true, ping));
+        CHECK(station.answer(2, ping, hostOrigin + 40, media, reply));
+        CHECK(guest.take(1, reply, guestOrigin + 80));
+        guest.project(guestOrigin + 80, lane);
+        CHECK(lane.track == 701 && lane.position == basePos + 80 && lane.rtt == 80);
+
+        // Asymmetric 700 ms spike: either (660 + 40) or (40 + 660). True elapsed from origin at arrival is 1200 ms.
+        const Tick up = outboundSpike ? 660 : 40;
+        const Tick down = outboundSpike ? 40 : 660;
+        media.stamp = hostOrigin + 500 + up;
+        media.position = basePos + static_cast<uint32_t>(500 + up);
+        CHECK(guest.request(1, guestOrigin + 500, true, ping));
+        CHECK(station.answer(2, ping, hostOrigin + 500 + up, media, reply));
+        const Tick spikeArrive = guestOrigin + 500 + up + down;
+        CHECK(guest.take(1, reply, spikeArrive));
+        guest.project(spikeArrive, lane);
+        const uint32_t trueAtSpike = basePos + static_cast<uint32_t>(500 + up + down);
+        CHECK(lane.track == 701 && lane.rtt == 700);
+        CHECK(absDiff(lane.position, trueAtSpike) < 100u);
+
+        // Return to clean 80 ms (40 + 40) -> error shrinks even further.
+        media.stamp = hostOrigin + 1300 + 40;
+        media.position = basePos + 1340;
+        CHECK(guest.request(1, guestOrigin + 1300, true, ping));
+        CHECK(station.answer(2, ping, hostOrigin + 1340, media, reply));
+        CHECK(guest.take(1, reply, guestOrigin + 1380));
+        guest.project(guestOrigin + 1380, lane);
+        CHECK(lane.track == 701 && lane.rtt == 80);
+        CHECK(absDiff(lane.position, basePos + 1380) < 50u);
+    }
+
+    // (b) Temporary 3.5 s packet loss holds playback without reset, > 5.0 s resets; pending[8] and 3000 ms echo TTL work.
+    {
+        Station station; Receiver guest; Wire ping, reply; Lane media{}, lane{};
+        media.magic = Magic; media.role = static_cast<uint32_t>(Role::Host);
+        media.track = 702; media.album = 99; media.duration = 240000; media.flags = Enabled | Playing;
+        media.stamp = 500000; media.position = 40000;
+        CHECK(guest.request(1, 20000, true, ping));
+        CHECK(station.answer(2, ping, 500040, media, reply));
+        CHECK(guest.take(1, reply, 20080));
+
+        // 3.5 s outage: playback continues seamlessly and station still counts seated listener.
+        guest.project(20080 + 3500, lane);
+        CHECK(lane.track == 702 && lane.album == 99 && lane.position == 40080 + 3500 && (lane.flags & Playing));
+        CHECK(station.seatedCount(500040 + 3500) == 1u);
+        CHECK(station.seatedCount(500040 + 4500) == 1u);
+        CHECK(station.seatedCount(500040 + 4501) == 0u);
+
+        // Boundary 5.0 s holds, 5.001 s resets cleanly.
+        guest.project(20080 + 5000, lane);
+        CHECK(lane.track == 702 && lane.position == 40080 + 5000);
+        guest.project(20080 + 5001, lane);
+        CHECK(lane.track == 0 && lane.album == 0 && (lane.flags & (Enabled | Playing)) == 0);
+
+        // Pending window of 8 pings + 3000 ms echo TTL accepts a 2500 ms delayed reply after 5 newer pings.
+        Wire firstPing{}, newerPing{}, delayedReply{};
+        media.stamp = 510000; media.position = 50000;
+        CHECK(guest.request(1, 30000, true, firstPing));
+        CHECK(station.answer(2, firstPing, 510040, media, delayedReply));
+        for (Tick dt = 500; dt <= 2500; dt += 500) CHECK(guest.request(1, 30000 + dt, true, newerPing));
+        CHECK(guest.take(1, delayedReply, 32500)); // RTT = 2500 ms <= 3000, still in pending[8].
+        guest.project(32500, lane);
+        CHECK(lane.track == 702 && lane.rtt == 2500 && lane.position == 50040 + 1250);
+
+        // Echo older than 3000 ms is rejected.
+        Wire oldPing{}, oldReply{};
+        CHECK(guest.request(1, 33000, true, oldPing));
+        media.stamp = 513000; media.position = 53000;
+        CHECK(station.answer(2, oldPing, 513040, media, oldReply));
+        CHECK(!guest.take(1, oldReply, 36001));
+    }
+
+    // (c) Explicit host seek (+15 s and -15 s) applies immediately even on high RTT (700 ms).
+    {
+        Station station; Receiver guest; Wire ping, reply; Lane media{}, lane{};
+        media.magic = Magic; media.role = static_cast<uint32_t>(Role::Host);
+        media.track = 703; media.album = 12; media.duration = 240000; media.flags = Enabled | Playing;
+        media.stamp = 600000; media.position = 30000;
+        CHECK(guest.request(1, 40000, true, ping));
+        CHECK(station.answer(2, ping, 600040, media, reply));
+        CHECK(guest.take(1, reply, 40080));
+        CHECK(guest.minRtt == 80);
+
+        // Forward seek +15 s delivered on a 700 ms RTT packet -> instant 100% snap, minRtt stays 80.
+        media.stamp = 600850; media.position = 45850;
+        CHECK(guest.request(1, 40500, true, ping));
+        CHECK(station.answer(2, ping, 600850, media, reply));
+        CHECK(guest.take(1, reply, 41200));
+        guest.project(41200, lane);
+        CHECK(lane.track == 703 && lane.rtt == 700 && lane.position == 45850 + 350);
+        CHECK(guest.minRtt == 80);
+
+        // Backward seek -15 s on 700 ms RTT -> instant 100% snap.
+        media.stamp = 602050; media.position = 31000;
+        CHECK(guest.request(1, 41700, true, ping));
+        CHECK(station.answer(2, ping, 602050, media, reply));
+        CHECK(guest.take(1, reply, 42400));
+        guest.project(42400, lane);
+        CHECK(lane.track == 703 && lane.rtt == 700 && lane.position == 31000 + 350);
+        CHECK(guest.minRtt == 80);
+    }
+
+    // (d) Explicit pause, resume, track change, and stop apply immediately even on high RTT.
+    {
+        Station station; Receiver guest; Wire ping, reply; Lane media{}, lane{};
+        media.magic = Magic; media.role = static_cast<uint32_t>(Role::Host);
+        media.track = 704; media.album = 34; media.duration = 180000; media.flags = Enabled | Playing;
+        media.stamp = 700000; media.position = 20000;
+        CHECK(guest.request(1, 50000, true, ping));
+        CHECK(station.answer(2, ping, 700040, media, reply));
+        CHECK(guest.take(1, reply, 50080));
+
+        // Pause on 700 ms RTT -> instant snap with no half-RTT added and frozen position.
+        media.flags = Enabled; media.stamp = 700850; media.position = 20500;
+        CHECK(guest.request(1, 50500, true, ping));
+        CHECK(station.answer(2, ping, 700850, media, reply));
+        CHECK(guest.take(1, reply, 51200));
+        guest.project(51200, lane);
+        CHECK(lane.track == 704 && !(lane.flags & Playing) && lane.position == 20500);
+        guest.project(51600, lane);
+        CHECK(lane.track == 704 && !(lane.flags & Playing) && lane.position == 20500);
+
+        // Resume -> instant snap with half-RTT compensation.
+        media.flags = Enabled | Playing; media.stamp = 701800; media.position = 20500;
+        CHECK(guest.request(1, 51700, true, ping));
+        CHECK(station.answer(2, ping, 701800, media, reply));
+        CHECK(guest.take(1, reply, 51900));
+        guest.project(51900, lane);
+        CHECK(lane.track == 704 && (lane.flags & Playing) && lane.position == 20600);
+
+        // Track change on 700 ms RTT -> instant snap.
+        media.track = 705; media.album = 35; media.stamp = 702500; media.position = 5000;
+        CHECK(guest.request(1, 52200, true, ping));
+        CHECK(station.answer(2, ping, 702500, media, reply));
+        CHECK(guest.take(1, reply, 52900));
+        guest.project(52900, lane);
+        CHECK(lane.track == 705 && lane.album == 35 && lane.position == 5350);
+
+        // Explicit stop (track == 0) -> immediate silence.
+        media.track = 0; media.album = 0; media.position = 0; media.flags = Enabled; media.stamp = 703500;
+        CHECK(guest.request(1, 53400, true, ping));
+        CHECK(station.answer(2, ping, 703500, media, reply));
+        CHECK(guest.take(1, reply, 53500));
+        guest.project(53500, lane);
+        CHECK(lane.track == 0 && lane.album == 0 && (lane.flags & (Enabled | Playing)) == 0);
+    }
+
+    // (e) No double rtt/2 on first packet (now == arrival -> pos == w.pos + rtt/2) + edge cases.
+    {
+        Receiver guest; Wire ping, reply{}; Lane lane{};
+        CHECK(guest.request(1, 60000, true, ping));
+        reply.echo = ping.echo; reply.flags = Enabled | Playing;
+        reply.track = 706; reply.album = 11; reply.pos = 40000; reply.len = 180000;
+        CHECK(guest.take(1, reply, 60200)); // rtt = 200
+        guest.project(60200, lane);
+        CHECK(lane.track == 706 && lane.rtt == 200 && lane.position == 40100); // exact w.pos + rtt/2
+        guest.project(60275, lane);
+        CHECK(lane.position == 40175); // exact w.pos + rtt/2 + 75
+
+        // estPos >= w.len ends track cleanly while acknowledging echo.
+        CHECK(guest.request(1, 60800, true, ping));
+        reply.echo = ping.echo; reply.pos = 9950; reply.len = 10000; reply.track = 707; reply.album = 0;
+        CHECK(guest.take(1, reply, 60920)); // rtt = 120 -> estPos = 10000 >= w.len
+        guest.project(60920, lane);
+        CHECK(lane.track == 0 && !guest.state.track);
+
+        // w.len shrinking below prevPos snaps cleanly without exceeding w.len.
+        CHECK(guest.request(1, 61400, true, ping));
+        reply.echo = ping.echo; reply.track = 708; reply.album = 2; reply.pos = 50000; reply.len = 60000;
+        CHECK(guest.take(1, reply, 61480)); // state.pos = 50040
+        CHECK(guest.request(1, 61900, true, ping));
+        reply.echo = ping.echo; reply.pos = 49000; reply.len = 50000; // prevPos = 50540 >= new w.len
+        CHECK(guest.take(1, reply, 61980));
+        guest.project(61980, lane);
+        CHECK(lane.track == 708 && lane.duration == 50000 && lane.position == 49040);
+
+        // advance() overflow guard.
+        CHECK(advance(1000, 10000, UINT64_MAX) == 10000);
+    }
+}
+int main(){seatTests();airTests();mediaTests();asymmetricTests();multiCarTests();jitterAndOutageTests();std::printf("PASS: %d checks incl 500 simulated links, not a live session\n",checks);}
