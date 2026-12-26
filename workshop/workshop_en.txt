@@ -1,4 +1,4 @@
-title=Dirt Town Radio — Yandex Music Co-op [Preview • Manual Install]
+title=Dirt Town Radio — Yandex Music Co-op [Preview • Guide / GitHub]
 visibility=public
 description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/818587e5e8c8644a09066f96d69e5f2dd7f8bd3a/docs/banner.png[/img][/url]
 description=Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [url=https://boosty.to/lrgpp]support on Boosty[/url].
@@ -12,13 +12,13 @@ description=[b]v0.3.0-preview.1 • Windows x64 • solo and private co-op[/b]
 description=This is a test release. Automated tests and a local silent Dirt Town smoke launch passed, but live signed-in Yandex Music playback (♥ like, smooth volume, auto-connect) and a real two-PC co-op drive have [b]not[/b] been live-verified yet.
 description=[b]New in 0.3.0:[/b] click-free volume adjustment, temporary Voice Ducking (Ctrl+Shift+M), two-phase Soft Fade-In when entering a vehicle, optional mute when the game loses focus, click-through OSD toast overlay, remappable hotkeys, opt-in auto-connect after sign-in, Previous/Pause/Like (♥) controls, artist display, system tray, session track history (up to 50 tracks in RAM), hardened guest drift sync (hysteresis + stall auto-recovery + manual Resync), listener counter, 6-point Diagnostics dialog with sanitized report export, and capped native log (radio_native.log).
 description=
-description=[h2]Install on every PC[/h2]
-description=[b]Subscribing downloads the files. It does not install the radio automatically.[/b]
+description=[h2]Install on every PC (Guide-Only • GitHub)[/h2]
+description=[b]Per Dirt Town Steam Workshop rules, binary files (.dll / .exe) are not hosted in the Workshop.[/b] This Workshop item contains only this guide and licenses — download and install the mod from GitHub:
+description=[b]Requirements:[/b] Dirt Town 0.2.0 (778e4f870e24) on [b]staging4[/b] (Steam → Properties → Betas), .NET 8 Desktop Runtime x64, WebView2 Runtime.
 description=[olist]
-description=[*]Use Dirt Town 0.2.0 (778e4f870e24) on [b]staging4[/b] in Steam → Properties → Betas. You also need .NET 8 Desktop Runtime x64 and WebView2 Runtime.
-description=[*]Subscribe, wait for Steam to finish, then close Dirt Town. Open [b]steamapps\workshop\content\5275590\3862616563[/b] in the same Steam library as the game.
-description=[*]Copy [b]WINMM.dll[/b] and [b]DirtRadio.exe[/b] next to [b]dirttown.exe[/b] (when updating, remove only your old radio files first). Never overwrite another mod's DLL. Leave Mod Economy's VERSION.dll alone. If you leave DirtRadio.exe in this Workshop folder, WINMM.dll still finds and launches it automatically.
-description=[*]Start Dirt Town — [b]DirtRadio.exe[/b] opens automatically after the first frame without stealing focus (waits up to 300 s for heavy mod lists). Click [b]Открыть Яндекс Музыку[/b], sign in on the official site, authorize the remote and click [b]Подключить радио[/b]. Optionally enable auto-connect after sign-in. Only the host picks music in this window. Minimize it (or send the remote to the system tray) instead of closing.
+description=[*][b]Option 1 — 1-click installer (recommended):[/b] run the unified text installer [url=https://github.com/druidqwerty/DirtTownModInstaller/releases/latest]DirtTownModInstaller.bat[/url]. It checks staging4, .NET 8 and WebView2, backs up existing files, installs [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] and verifies SHA-256.
+description=[*][b]Option 2 — manual:[/b] download [b]v0.3.0-preview.1[/b] from [url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.3.0-preview.1]GitHub Releases[/url], close Dirt Town and copy [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] next to [b]dirttown.exe[/b] (remove old radio files first). Never overwrite another mod's DLL — leave [b]VERSION.dll[/b] and [b]dxgi.dll[/b] alone.
+description=[*]Start Dirt Town — [b]DirtRadio.exe[/b] opens automatically after the first frame without stealing focus (waits up to 300 s). Click [b]Открыть Яндекс Музыку[/b], sign in on the official site, authorize the remote and click [b]Подключить радио[/b] (optional auto-connect). Only the host picks music. Minimize it or send it to the system tray instead of closing.
 description=[/olist]
 description=The remote is in Russian. It requests Superb quality; if not confirmed, select it in the player's sound settings. The separate desktop app isn't required. Update both WINMM.dll and DirtRadio.exe together on every PC (v2 protocol; v1 is incompatible).
 description=
@@ -31,12 +31,12 @@ description=[*][b]Ctrl + Shift + L[/b] — like (♥) current song; [b]Ctrl + Sh
 description=[/list]
 description=If the host gets out while guests are driving, the host's dedicated player keeps time silently.
 description=
-description=[b]Save-Guard:[/b] No save conversion or save writes. Back up your profile first. To remove the mod from an existing game, close the remote and game, remove only the copy of WINMM.dll (and DirtRadio.exe) you installed and unsubscribe. Unsubscribing alone does not remove copied files. On shared PCs sign out of the radio window before closing it.
+description=[b]Save-Guard:[/b] No save conversion or save writes. Back up your profile first. To remove the mod, close the remote and game, delete only the WINMM.dll and DirtRadio.exe copies you installed and unsubscribe. On shared PCs sign out of the radio window before closing it.
 description=
-description=The native loader may trigger heuristic warnings. Check the [url=https://www.virustotal.com/gui/file/b363ed37a3a020dd6556c70e5f9a91f6103f7aa1b17b62237cfac6ce858f5e0a]DLL hash on VirusTotal[/url] and compare SHA256SUMS.txt. Do not disable protection. The cover is an AI illustration, not an in-game screenshot. Independent project, not affiliated with Yandex or Skyturns.
+description=The native loader may trigger heuristic warnings. Check the [url=https://www.virustotal.com/gui/file/b363ed37a3a020dd6556c70e5f9a91f6103f7aa1b17b62237cfac6ce858f5e0a]DLL hash on VirusTotal[/url] and verify SHA-256 on GitHub Releases (WINMM.dll: B363ED37A3A020DD6556C70E5F9A91F6103F7AA1B17B62237CFAC6CE858F5E0A). Do not disable protection. The cover is an AI illustration, not an in-game screenshot. Independent project, not affiliated with Yandex or Skyturns.
 description=
 description=[h2]My mods • Dirt Town[/h2]
-description=[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526]Mod Economy[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240]G 350 d Station Wagon 4.5[/url]
+description=[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526]Mod Economy[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862873969]Character Skins Pack[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240]G 350 d Station Wagon 4.5[/url]  •  [url=https://github.com/druidqwerty/DirtTownModInstaller/releases/latest]Unified .bat Installer (GitHub)[/url]
 description=
 description=[url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.3.0-preview.1]GitHub — verified build, source and setup[/url]
 description=© 2026 druidqwerty. Code: MIT. MinHook and WebView2: respective licenses.
