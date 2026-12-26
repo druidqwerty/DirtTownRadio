@@ -8,16 +8,17 @@ description=Хост выбирает музыку, а вы садитесь в 
 description=
 description=[b]Скачивать песни и собирать одинаковые плейлисты не нужно.[/b] Каждый входит в свою Яндекс Музыку. У всех должен быть доступ к треку. Звук, пароли и данные аккаунта другим игрокам не передаются.
 description=
-description=[b]v0.3.0-preview.1 • Windows x64 • соло и закрытый кооп[/b]
-description=Тестовый выпуск. Автотесты и фоновый запуск Dirt Town пройдены, но авторизованная Яндекс Музыка (лайк ♥, плавная громкость, автоподключение) и живая поездка на двух ПК ещё [b]не[/b] проверялись.
-description=[b]Новое в 0.3.0:[/b] громкость без щелчков, временное приглушение Voice Ducking (Ctrl+Shift+M), Soft Fade-In при посадке, опция тишины при сворачивании игры, click-through OSD-оверлей, переназначаемые клавиши, автоподключение после входа, Предыдущий/Пауза/Лайк (♥), имя исполнителя, трей, история сессии (до 50 треков в ОЗУ), усиленная синхронизация гостя (гистерезис, авто-разморозка, Ресинк), счётчик слушателей, Диагностика (6 проверок + безопасный отчёт) и ограниченный лог radio_native.log.
+description=[b]v0.3.1-preview.1 • Windows x64 • соло и закрытый кооп[/b]
+description=Тестовый выпуск. Автотесты пройдены; повторная живая проверка плавной синхронизации v0.3.1 на двух ПК ещё [b]не[/b] проводилась.
+description=[b]Новое в 0.3.1:[/b] плавная музыка у гостя без 1-секундных обрывов на нестабильной связи (фильтрация скачков RTT, удержание 5 с при потере пакетов, интерполяция слайдера, пороги ±1.0 с / >1.8 с+RTT за 2.5 с, backoff 6–15 с, без мьюта при подстройке), DPI-масштабирование окна Яндекс Музыки (фикс мобильной вёрстки при 150%+ DPI), мгновенный статус «Вход выполнен» и 30 с допуска на экраны загрузки мира.
+description=[b]Также в 0.3.x:[/b] громкость без щелчков, Voice Ducking (Ctrl+Shift+M), Soft Fade-In, тишина вне фокуса, click-through OSD, свои клавиши, автоподключение, Предыдущий/Пауза/Лайк (♥), трей, история (50 треков), счётчик слушателей, Диагностика и radio_native.log.
 description=
 description=[h2]Установка у хоста и каждого гостя (гайд / GitHub)[/h2]
 description=[b]По правилам Steam Workshop Dirt Town бинарные файлы (.dll / .exe) не выкладываются в Мастерскую.[/b] Здесь только инструкция и лицензии — сам мод ставится с GitHub:
 description=[b]Требования:[/b] Dirt Town 0.2.0 (778e4f870e24) на ветке [b]staging4[/b] (Steam → Свойства → Бета-версии), .NET 8 Desktop Runtime x64, WebView2 Runtime.
 description=[olist]
 description=[*][b]Способ 1 — в 1 клик (рекомендуемый):[/b] запустите единый .bat-установщик [url=https://github.com/druidqwerty/DirtTownModInstaller/releases/latest]DirtTownModInstaller[/url]. Он проверит staging4, .NET 8 и WebView2, сделает бэкап, поставит [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] и сверит SHA-256.
-description=[*][b]Способ 2 — вручную:[/b] скачайте [b]v0.3.0-preview.1[/b] с [url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.3.0-preview.1]GitHub Releases[/url], закройте игру и положите [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] рядом с [b]dirttown.exe[/b] (уберите старые файлы радио). Не трогайте [b]VERSION.dll[/b] и [b]dxgi.dll[/b].
+description=[*][b]Способ 2 — вручную:[/b] скачайте [b]v0.3.1-preview.1[/b] с [url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.3.1-preview.1]GitHub Releases[/url], закройте игру и положите [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] рядом с [b]dirttown.exe[/b] (уберите старые файлы радио). Не трогайте [b]VERSION.dll[/b] и [b]dxgi.dll[/b].
 description=[*]Запустите Dirt Town — [b]DirtRadio.exe[/b] откроется сам после первого кадра без перехвата фокуса (до 300 с). Нажмите [b]Открыть Яндекс Музыку[/b], войдите на официальном сайте, разрешите доступ и нажмите [b]Подключить радио[/b] (есть автоподключение). Музыку выбирает хост. Окно можно свернуть, пульт — в трей.
 description=[/olist]
 description=Пульт просит качество «Превосходное». Обычное приложение Яндекса не нужно. Обновляйте обе части вместе на всех ПК (протокол v2; v1 несовместим).
@@ -33,10 +34,10 @@ description=Если хост вышел, а гости едут, отдельн
 description=
 description=[b]Save-Guard:[/b] сохранения не меняются. Перед установкой сделайте бэкап профиля. Для удаления закройте пульт и игру, уберите только свои WINMM.dll и DirtRadio.exe и отпишитесь. На чужом ПК выйдите из аккаунта.
 description=
-description=Возможны эвристические срабатывания на загрузчик. Сверьте SHA-256 на GitHub и [url=https://www.virustotal.com/gui/file/b363ed37a3a020dd6556c70e5f9a91f6103f7aa1b17b62237cfac6ce858f5e0a]хэш DLL на VirusTotal[/url]. Не отключайте защиту. Обложка — ИИ-иллюстрация, не скриншот игры. Независимый мод, не продукт Яндекса или Skyturns.
+description=Возможны эвристические срабатывания на загрузчик. Сверьте SHA-256 на GitHub и [url=https://www.virustotal.com/gui/file/0b3e23b2606b28578b555b0693e2d28163441c082acf3e66d49d4dc610fe6995]хэш DLL на VirusTotal[/url]. Не отключайте защиту. Обложка — ИИ-иллюстрация, не скриншот игры. Независимый мод, не продукт Яндекса или Skyturns.
 description=
 description=[h2]Мои моды • Dirt Town[/h2]
 description=[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526]Экономика для модовой техники[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862873969]Скины персонажей[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240]G 350 d Station Wagon 4.5[/url]  •  [url=https://github.com/druidqwerty/DirtTownModInstaller/releases/latest]Единый .bat-установщик (GitHub)[/url]
 description=
-description=[url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.3.0-preview.1]GitHub — сборка с проверкой происхождения, исходники и инструкция[/url]
+description=[url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.3.1-preview.1]GitHub — сборка с проверкой происхождения, исходники и инструкция[/url]
 description=© 2026 druidqwerty. Код: MIT. MinHook и WebView2 — по лицензиям разработчиков.
