@@ -1,6 +1,6 @@
 title=Dirt Town Radio — Yandex Music Co-op [Preview • Guide / GitHub]
 visibility=public
-description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/818587e5e8c8644a09066f96d69e5f2dd7f8bd3a/docs/banner.png[/img][/url]
+description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/4fe87ba0cbce11062e7bf7bcaa8ccb88f9c0417f/docs/banner.png[/img][/url]
 description=Free and open source. The code is written by an AI; the direction, the testing and the time are mine. If the mod made your game better: [url=https://boosty.to/lrgpp]support on Boosty[/url].
 description=
 description=[h1]One song, even in different trucks[/h1]

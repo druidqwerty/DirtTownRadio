@@ -1,4 +1,4 @@
-[![Support on Boosty](https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/818587e5e8c8644a09066f96d69e5f2dd7f8bd3a/docs/banner.png)](https://boosty.to/lrgpp)
+[![Support on Boosty](https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/4fe87ba0cbce11062e7bf7bcaa8ccb88f9c0417f/docs/banner.png)](https://boosty.to/lrgpp)
 
 # Dirt Town Radio · 0.3.1 preview 1
 
