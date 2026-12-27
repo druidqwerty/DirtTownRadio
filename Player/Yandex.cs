@@ -18,6 +18,11 @@ internal sealed class Yandex : Form
     private CoreWebView2? web;
     private bool loaded,startMinimized,normalSizedOnce;
     private int generation;
+    private ulong navigationId;
+    private long musicNavigationStarted;
+    private bool failedMusicPage;
+    public bool MusicPageFailed => !IsDisposed && web != null && !AuthPage && !loaded &&
+        (failedMusicPage || (musicNavigationStarted != 0 && Environment.TickCount64 - musicNavigationStarted > 15000));
     private Size lastDesktopClient;
     public bool Active => !IsDisposed && web!=null && loaded && Music(web.Source);
     public bool AuthPage => !IsDisposed && web!=null && Uri.TryCreate(web.Source,UriKind.Absolute,out var u) &&
@@ -157,10 +162,15 @@ internal sealed class Yandex : Form
         core.LaunchingExternalUriScheme+=(_,e)=>e.Cancel=true;
         core.NavigationStarting+=(_,e)=>{
             if(!Allowed(e.Uri)) {e.Cancel=true;return;}
+            navigationId = e.NavigationId;
+            failedMusicPage = false;
+            musicNavigationStarted = Music(e.Uri) ? Environment.TickCount64 : 0;
             InvalidateDocument();
         };
         core.NavigationCompleted+=(_,e)=>{
-            if(IsDisposed) return;
+            if(IsDisposed || e.NavigationId != navigationId) return;
+            failedMusicPage = !e.IsSuccess && musicNavigationStarted != 0;
+            musicNavigationStarted = 0;
             loaded=e.IsSuccess && Music(core.Source);
             Text="Dirt Town Radio  /  "+(Uri.TryCreate(core.Source,UriKind.Absolute,out var uri)?uri.Host:"Нет соединения");
         };
@@ -187,7 +197,7 @@ internal sealed class Yandex : Form
     public void OpenTrack(Frame f) => OpenTrack(f.Song,f.Album);
     public void OpenTrack(ulong id,ulong album)
     {
-        if(!Active || !Track.Ids(id,album)) return;
+        if((!Active && !MusicPageFailed) || !Track.Ids(id,album)) return;
         Silence();web!.Navigate(Page(id,album));
     }
     private async Task<string> Control(string expression)

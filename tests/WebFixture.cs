@@ -75,12 +75,27 @@ internal static class WebFixture
             "(()=>{const v=document.querySelector('input[aria-label=\"Управление громкостью\"]');v.value='0.358';const okNear=__dtr2.sample(35).Level===true;v.value='0.50';const rejFar=__dtr2.sample(35).Level===false;const okReadback=__dtr2.sample(35).Level===true;return okNear && rejFar && okReadback;})()",
             "!__dtr2.control('select',22,12,0) && selected===0", "__dtr2.control('select',22,11,0) && selected===1",
             "!__dtr2.control('seek',22,11,100) && called===''", "__dtr2.control('seek',72,81,20123) && called==='seekto:20.123'",
-            "__dtr2.control('pause',0,0,0) && called==='pause:0'", "__dtr2.control('start',72,81,0) && called==='play:0'",
+            "__dtr2.control('pause',0,0,0) && called==='pause:0'", "!__dtr2.control('start',72,81,0) && called==='pause:0'",
+            "(ms.playbackState='paused', __dtr2.control('start',72,81,0) && called==='play:0')", "(ms.playbackState='playing', __dtr2.probe().Playing)",
             "__dtr2.control('next',72,81,0) && called==='nexttrack:0'", "__dtr2.control('previous',72,81,0) && called==='previoustrack:0'",
             "__dtr2.control('like',72,81,0) && __dtr2.sample(35).Liked===true",
             "__dtr2.control('like',72,81,0) && __dtr2.sample(35).Liked===false",
             "__dtr2.preset('choose') && __dtr2.preset('check')"
         }) if(await core.ExecuteScriptAsync(expression)!="true") throw new Exception("Failed: "+expression);
+
+        // Run each transition in one JS task (in particular, before the next sample or watchdog tick).
+        async Task Scenario(string name, string body)
+        {
+            string result=await core.ExecuteScriptAsync("""
+                (()=>{try {
+                  const {probe,control}=__dtr2;
+                  const bar=document.querySelector('section.PlayerBarDesktopWithBackgroundProgressBar_root__test');
+                  const links=[...bar.querySelectorAll('a')];
+                  const song=path=>links.forEach(a=>a.href=path);
+                  const check=(ok,message)=>{if(!ok) throw new Error(message);};
+                """ + body + "\nreturn true;} catch(e){return String(e);}})()");
+            if(result!="true") throw new Exception($"Failed: {name}: {result}");
+        }
 
         // Smooth position interpolation with frozen DOM slider while Observed stays strictly non-interpolated.
         if(await core.ExecuteScriptAsync("(()=>{window.__p1=__dtr2.sample(35);return window.__p1.Observed===10000;})()")!="true")
@@ -99,6 +114,143 @@ internal static class WebFixture
         // Paused state must not interpolate Position.
         if(await core.ExecuteScriptAsync("(()=>{navigator.mediaSession.playbackState='paused';const p=__dtr2.sample(35);navigator.mediaSession.playbackState='playing';return p.Observed===25000 && p.Position===25000;})()")!="true")
             throw new Exception("Failed: paused non-interpolation");
+
+        await Scenario("exact page, visible header and player identities", """
+            const card=document.querySelector('header.TrackModal_header__test');
+            const choose=()=>control('select',22,11,0);
+            const path=href=>history.replaceState(null,'',href);
+            card.innerHTML='<a href="/album/11/track/22">Correct</a><div data-test-id="PLAY_BUTTON"><button><span aria-label="Слушать">▶</span></button></div>';
+            const button=card.querySelector('button'), link=card.querySelector('a');
+            button.onclick=()=>selected++;
+            const stale=card.cloneNode(true);
+            stale.querySelector('a').href='/album/11/track/23';
+            stale.querySelector('button').onclick=()=>selected=900;
+            card.before(stale);
+            check(choose() && selected===2,'foreign header before verified target');
+            stale.querySelector('a').href=link.href;
+            check(!choose() && selected===2,'duplicate visible target');
+            stale.hidden=true;
+            check(choose() && selected===3,'hidden duplicate, nested button');
+            button.setAttribute('aria-label','Пауза');
+            check(!choose(),'PLAY_BUTTON is now pause');
+            button.removeAttribute('aria-label');
+            button.firstChild.setAttribute('aria-label','Pause');
+            check(!choose(),'nested pause');
+            button.firstChild.setAttribute('aria-label','Слушать похожее');
+            check(!choose(),'marker cannot override nested unrelated action');
+            button.firstChild.setAttribute('aria-label','Слушать');
+            button.setAttribute('aria-label','Слушать похожее');
+            check(!choose(),'not exact play');
+            button.removeAttribute('aria-label');
+            button.innerHTML='<span>Слушать</span> похожее';
+            check(!choose(),'nested partial text must not trigger a recommendation');
+            button.innerHTML='<span>Слушать</span>';
+            button.setAttribute('aria-label','Play');
+            button.disabled=true;
+            check(!choose(),'disabled play');
+            button.disabled=false;
+            const duplicate=button.cloneNode(true);
+            card.append(duplicate);
+            check(!choose(),'two matching buttons');
+            duplicate.remove();
+            for(const href of ['/album/12/track/22','/album/11/track/23','https://bad.invalid/album/11/track/22']) {
+              link.href=href;
+              check(!choose() && probe().PageAlbum===11,'conflicting header: '+href);
+            }
+            link.href='/album/11/track/22';
+            for(const url of ['/collection','/track/222','/album/12/track/22','/album/11/track/22/more']) {
+              path(url);
+              check(!choose(),'wrong URL: '+url);
+            }
+            path('/track/22');
+            const p=probe();
+            check(p.Page===22 && p.PageAlbum===11 && p.Id===72 && p.Album===81 && choose() && selected===4,'album confirmed only for page');
+            stale.hidden=false;
+            stale.querySelector('a').href='/album/12/track/22';
+            check(!choose() && probe().PageAlbum===0,'ambiguous album on short URL');
+            stale.remove();
+            link.href='/track/22';
+            check(!choose() && probe().PageAlbum===0,'no evidence for album');
+            card.insertAdjacentHTML('beforeend','<a href="/album/11">Album</a>');
+            check(probe().PageAlbum===11,'matching track and album links');
+            song('/track/22');
+            check(probe().Id===22 && probe().Album===0 && !control('start',22,11,0),'player cannot inherit album from header');
+            song('/album/11/track/22');
+            check(!choose() && selected===4,'already selected');
+            song('/album/81/track/72');
+            path('/album/11/track/22');
+            """);
+
+        await Scenario("native play, stale commands and explicit login", """
+            const button=document.createElement('button');
+            button.innerHTML='<span>Воспроизвести</span>';
+            button.onclick=()=>called='native';
+            bar.append(button);
+            ms.playbackState='paused';
+            ms.setActionHandler('play',()=>called='stale');
+            called='';
+            check(control('start',72,81,0) && called==='native','native play before stale handler');
+            called='';
+            ms.playbackState='playing';
+            check(!control('start',72,81,0) && called==='','session already playing');
+            ms.playbackState='none';
+            button.setAttribute('aria-label','Пауза');
+            button.dataset.testId='PLAY_BUTTON';
+            check(probe().Playing && !control('start',72,81,0) && called==='','pause label without session state');
+            button.removeAttribute('aria-label');
+            button.dataset.testId='PAUSE_BUTTON';
+            check(probe().Playing,'pause marker without session state');
+            check(!control('pause',22,11,0) && !control('pause',72,11,0) && called==='','stale pause');
+            check(control('pause',72,81,0) && called==='pause:0','targeted pause');
+            ms.setActionHandler('pause',null);
+            check(control('pause',0,0,0) && called==='native','unconditional watchdog pause');
+            button.dataset.testId='PLAY_BUTTON';
+            check(!probe().Playing,'play is not proof of playback');
+            const login=document.createElement('button');
+            login.setAttribute('aria-label','Войти');
+            login.hidden=true;
+            document.body.append(login);
+            check(!probe().AuthRequired,'hidden login');
+            login.hidden=false;
+            const p=probe();
+            check(p.Id===72 && p.AuthRequired && !p.Reliable && !control('start',72,81,0) && !control('select',22,11,0),'signed out with old song');
+            login.remove();
+            button.remove();
+            ms.playbackState='playing';
+            """);
+
+        await Scenario("track-bound clocks and seek", """
+            const t=bar.querySelector('input[aria-label="Управление таймкодом"]');
+            const uncertain=()=>{const p=probe();return !p.Reliable && p.Duration===0;};
+            const seek=()=>control('seek',73,82,60000);
+            called='';
+            ms.setPositionState({duration:100,position:25});
+            song('/album/81/track/73'); // same title and metadata, within the former 180 ms grace period
+            check(!control('seek',73,81,60000) && called==='' && uncertain(),'old ID even before sample');
+            ms.setPositionState({duration:200,position:50});
+            check(probe().Reliable && probe().Duration===200000 && probe().Observed===50000,'fresh anchor');
+            song('/album/82/track/73');
+            check(uncertain() && !seek(),'old album');
+            ms.setPositionState({duration:200,position:50});
+            t.max='125';
+            check(uncertain() && !seek() && called==='','incompatible slider and session');
+            t.max='100';
+            const end=document.createElement('span');
+            end.dataset.testId='TIMECODE_TIME_END';
+            end.textContent='03:00';
+            bar.append(end);
+            check(uncertain() && !seek() && called==='','incompatible total and session');
+            end.textContent='03:20';
+            check(probe().Reliable && seek() && called==='seekto:60','clocks agree again');
+            ms.setActionHandler('seekto',null);
+            song('/album/82/track/74');
+            end.textContent='04:00';
+            t.value='0';
+            check(control('seek',74,82,60000) && +t.value===25,'DOM seek uses current 240 s, not previous 200 s');
+            check(!control('seek',74,82,240000) && +t.value===25,'out of range');
+            links[0].href='/album/82/track/73';
+            check(probe().Id===0 && uncertain() && !control('seek',74,82,60000),'ambiguous player during manual change');
+            """);
 
         foreach (var expression in new[]{
             "(()=>{for(const a of document.querySelectorAll('section.PlayerBarDesktopWithBackgroundProgressBar_root__test a')) a.href='https://bad.invalid/track/72';return __dtr2.sample(35).Id===0;})()",

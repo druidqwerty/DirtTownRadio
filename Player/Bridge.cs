@@ -9,7 +9,7 @@ namespace DirtRadio;
 
 internal enum Role : uint { Solo, Host, Guest, Waiting }
 internal readonly record struct Frame(long Stamp, Role Role, uint Flags, ulong Song, int Position, int Length, int Rtt,
-    ulong Album=0, int SeatedListeners=0, int ConnectedPeers=0, uint AdapterVersion=0)
+    ulong Album=0, int SeatedListeners=0, int ConnectedPeers=0, uint AdapterVersion=0, bool RelayGrace=false)
 {
     public bool Seated => (Flags & 4)!=0;
     public bool Listeners => (Flags & 8)!=0;
@@ -18,7 +18,9 @@ internal readonly record struct Frame(long Stamp, Role Role, uint Flags, ulong S
     public long Target(long now) => Position+(Playing ? Math.Max(0, now-Stamp) : 0);
     public bool HasProgram(long now) => Fresh(now) && Seated && Role==Role.Guest && (Flags & 3)==3 &&
         Track.Ids(Song,Album) && Length is >=1000 and <=86400000 && Position>=0 && Target(now)<Length;
-    public bool NeedsHost => Role is Role.Host or Role.Solo && (Seated || (Role==Role.Host && Listeners));
+    // Only the host can keep the programme running silently. RelayGrace is never read from the wire.
+    public bool NeedsHost => Role is Role.Host or Role.Solo &&
+        (Seated || (Role==Role.Host && (Listeners || SeatedListeners>0 || RelayGrace)));
 }
 
 internal sealed class Bridge : IDisposable
@@ -60,13 +62,21 @@ internal sealed class Bridge : IDisposable
         } catch (Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException) { Dispose(); }
         finally { foreach(var p in list) if(p!=game) p.Dispose(); }
     }
-    public Frame Read() => io==null || game==null || game.HasExited ? default : Snapshot(io);
-    internal static Frame Snapshot(MemoryMappedViewAccessor view)
+    public Frame Read() => Read(out _);
+    public Frame Read(out bool busy)
     {
+        busy = false;
+        return io==null || game==null || game.HasExited ? default : Snapshot(io, out busy);
+    }
+    internal static Frame Snapshot(MemoryMappedViewAccessor view) => Snapshot(view, out _);
+    internal static Frame Snapshot(MemoryMappedViewAccessor view, out bool busy)
+    {
+        busy = false;
         for(int i=0;i<4;++i) {
             int seq=view.ReadInt32(0);
             Thread.MemoryBarrier();
-            if((seq&1)!=0 || view.ReadUInt32(4)!=Magic) continue;
+            if((seq&1)!=0) continue;
+            if(view.ReadUInt32(4)!=Magic) return default;
             uint packed=view.ReadUInt32(44);
             int seatedListeners=(int)(packed & 0xFFu);
             int connectedPeers=(int)((packed >> 8) & 0xFFu);
@@ -75,8 +85,10 @@ internal sealed class Bridge : IDisposable
                                 view.ReadInt32(24),view.ReadInt32(28),view.ReadInt32(40),view.ReadUInt64(48),
                                 seatedListeners,connectedPeers,adapterVersion);
             Thread.MemoryBarrier();
-            if(view.ReadInt32(0)==seq && frame.Role<=Role.Waiting) return frame;
+            if(view.ReadInt32(0)==seq) return frame.Role<=Role.Waiting ? frame : default;
         }
+        // A writer in flight is not a session teardown. Never issue an audio grant for this read.
+        busy = true;
         return default;
     }
     public void Write(long now,Role role=Role.Waiting,Track? song=null)

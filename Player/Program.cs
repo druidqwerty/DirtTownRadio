@@ -40,19 +40,9 @@ internal static class Program
     }
 }
 
-internal sealed class ConsoleWindow : Form
+internal sealed partial class ConsoleWindow : Form
 {
     private enum AutoConnectPhase { Idle, OpeningPlayer, WaitingReady, Done, Stopped }
-
-    private static readonly Color Coal = Color.FromArgb(25, 29, 32);
-    private static readonly Color PanelInk = Color.FromArgb(39, 45, 49);
-    private static readonly Color Accent = Color.FromArgb(255, 192, 63);
-    private static readonly Color Dim = Color.FromArgb(188, 199, 205);
-    private static readonly Color Paper = Color.FromArgb(244, 246, 245);
-    private static readonly Color OkGreen = Color.FromArgb(88, 214, 141);
-    private static readonly Color ErrRed = Color.FromArgb(235, 96, 96);
-    private static readonly Color InfoGray = Color.FromArgb(164, 176, 184);
-    private static readonly Color HeartRed = Color.FromArgb(235, 92, 114);
 
     internal static readonly string DefaultFolder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DirtTownRadio");
@@ -69,11 +59,16 @@ internal sealed class ConsoleWindow : Form
     private readonly ToolStripMenuItem trayMuteItem, trayDuckItem, trayPauseItem, trayNextItem, trayPrevItem;
     private readonly Icon trayIcon, windowIcon;
 
-    private readonly CheckBox consent, autoLaunch, autoConnect;
-    private readonly Label mode, syncBadge, track, state, level, quality, hotkeyHint, guide;
-    private readonly Button arm, mute, duck, like, prev, pause, next, resync, apply, library;
-    private readonly Button historyBtn, diagBtn, settingsBtn;
+    private readonly StationBrand brand = new();
+    private readonly ReceiverFace face = new();
+    private readonly TrackTimeScale timeline = new();
+    private readonly CheckBox consent, autoLaunch, autoConnect, guestSubscription;
+    private readonly Label terms, autoLabel, autoConnectLabel, guestLabel, guestNote;
+    private readonly Label mode, syncBadge, track, artist, state, level, quality;
+    private readonly RadioButtonKey arm, mute, duck, like, prev, pause, next, resync, apply, library;
+    private readonly RadioButtonKey historyBtn, diagBtn, settingsBtn;
     private readonly TrackBar slider;
+    private bool saveFailed;
 
     private Process? watchedGame;
     private IntPtr lastGameHwnd;
@@ -103,9 +98,7 @@ internal sealed class ConsoleWindow : Form
 
         trayMenu = new ContextMenuStrip();
         trayMenu.Items.Add("Показать пульт", null, (_, _) => RestoreWindow());
-        trayMenu.Items.Add("Показать Яндекс Музыку", null, async (_, _) => {
-            if (!closing) await radio.ShowPlayer(false);
-        });
+        trayMenu.Items.Add("Показать Яндекс Музыку", null, (_, _) => OpenPlayer());
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMuteItem = new ToolStripMenuItem("Без звука", null, (_, _) => {
             radio.Mute();
@@ -138,49 +131,35 @@ internal sealed class ConsoleWindow : Form
         Text = "Dirt Town Radio  /  Яндекс Музыка";
         Icon = windowIcon;
         SuspendLayout();
-        ClientSize = new Size(576, 654);
+        // All coordinates, including those changed at runtime, use the same logical grid.
+        AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
+        DoubleBuffered = true;
         BackColor = Coal;
         ForeColor = Paper;
         Font = new Font("Segoe UI", 10);
 
-        if (settings.WindowX is int wx && settings.WindowY is int wy && IsPositionVisible(wx, wy, ClientSize.Width)) {
-            StartPosition = FormStartPosition.Manual;
-            Location = new Point(wx, wy);
-        } else {
-            StartPosition = FormStartPosition.CenterScreen;
-        }
+        Controls.Add(brand);
+        historyBtn = AddDeckKey("История", OpenHistory, utility: true);
+        diagBtn = AddDeckKey("Диагностика", OpenDiagnostics, utility: true);
+        settingsBtn = AddDeckKey("Настройки", OpenSettings, utility: true);
 
-        // Header + utility buttons
-        Caption("DIRT TOWN  /  RADIO", 20, 14, 240, 26, 13.5f, Accent, true);
-        historyBtn = CompactButton("История", 274, 13, 82, 28, OpenHistory);
-        diagBtn = CompactButton("Диагностика", 362, 13, 102, 28, OpenDiagnostics);
-        settingsBtn = CompactButton("Настройки", 470, 13, 86, 28, OpenSettings);
-
-        // Broadcast card
-        var face = new Panel { BackColor = PanelInk, Bounds = new Rectangle(20, 49, 536, 128) };
         Controls.Add(face);
-        mode = Caption("ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ", 14, 8, 244, 20, 8.5f, Accent, true, parent: face);
-        syncBadge = Caption("● ОТКЛЮЧЕНО", 264, 8, 258, 20, 8.5f, InfoGray, true, ContentAlignment.MiddleRight, parent: face);
-        track = Caption("Яндекс Музыка", 14, 32, 508, 34, 13.5f, Paper, true, parent: face);
-        state = Caption("Радио отключено", 14, 70, 508, 50, 9f, Dim, parent: face);
+        mode = Caption("", 8.5f, Accent, bold: true, parent: face);
+        syncBadge = Caption("", 8.5f, Dim, true, ContentAlignment.MiddleRight, face);
+        syncBadge.MouseEnter += ShowSyncDetails;
+        track = Caption("", 17f, Paper, bold: true, parent: face);
+        artist = Caption("", 10f, Dim, parent: face);
+        face.Controls.Add(timeline);
+        state = Caption("", 9.5f, Paper, parent: face);
+        state.AccessibleName = "Статус радио";
 
-        // Volume
-        int initial = Math.Clamp(settings.Volume, 0, 100);
-        Caption("Громкость", 20, 185, 180, 22, 10.5f, Paper, true);
-        level = Caption(initial + " %", 210, 185, 346, 22, 10.5f, Accent, true, ContentAlignment.MiddleRight);
-        slider = new TrackBar {
-            Minimum = 0,
-            Maximum = 100,
-            Value = initial,
-            SmallChange = 5,
-            LargeChange = 10,
-            TickFrequency = 5,
-            TickStyle = TickStyle.None,
-            AutoSize = false,
-            Bounds = new Rectangle(16, 211, 544, 32),
-            AccessibleName = "Громкость радио"
+        level = Caption("", 10f, Accent, true, ContentAlignment.MiddleRight);
+        slider = new VolumeDial {
+            Minimum = 0, Maximum = 100, Value = Math.Clamp(settings.Volume, 0, 100),
+            SmallChange = 5, LargeChange = 10, TickStyle = TickStyle.None,
+            AutoSize = false, AccessibleName = "Громкость радио"
         };
         slider.ValueChanged += (_, _) => {
             radio.Volume = slider.Value;
@@ -190,87 +169,40 @@ internal sealed class ConsoleWindow : Form
         };
         Controls.Add(slider);
 
-        // Audio + transport rows
-        mute = ActionButton("Без звука", 20, 250, 174, 34, () => {
+        mute = AddDeckKey("Без звука", () => {
             radio.Mute();
             settings.Muted = radio.Muted;
             ScheduleSave();
             RefreshPanel();
         });
-        duck = ActionButton("Приглушить", 201, 250, 174, 34, () => {
-            radio.ToggleDuck();
-            RefreshPanel();
-        });
-        like = ActionButton("♥ Лайк", 382, 250, 174, 34, () => {
-            radio.Like();
-            RefreshPanel();
-        });
-
-        prev = ActionButton("◄", 20, 290, 74, 34, () => radio.Previous());
+        duck = AddDeckKey("Приглушить", () => { radio.ToggleDuck(); RefreshPanel(); });
+        like = AddDeckKey("♥ Лайк", () => { radio.Like(); RefreshPanel(); });
+        prev = AddDeckKey("◄", radio.Previous, symbol: Symbol.Previous);
         prev.AccessibleName = "Предыдущий трек";
-        pause = ActionButton("Пауза эфира", 101, 290, 204, 34, () => {
-            radio.Toggle();
-            RefreshPanel();
-        });
-        next = ActionButton("►", 312, 290, 74, 34, () => radio.Next());
+        pause = AddDeckKey("Пауза эфира", () => { radio.Toggle(); RefreshPanel(); }, symbol: Symbol.Pause);
+        next = AddDeckKey("►", radio.Next, symbol: Symbol.Next);
         next.AccessibleName = "Следующий трек";
-        resync = ActionButton("Ресинк", 393, 290, 163, 34, () => {
-            radio.ResyncNow();
-            RefreshPanel();
-        });
-        resync.AccessibleName = "Ресинхронизация гостя";
-
-        toolTip.SetToolTip(prev, "Предыдущий трек (только хост)");
-        toolTip.SetToolTip(next, "Следующий трек (только хост)");
-        toolTip.SetToolTip(resync, "Принудительная синхронизация с хостом (только гость)");
-        toolTip.SetToolTip(duck, "Временно приглушить музыку (уровень задаётся в Настройках)");
-        toolTip.SetToolTip(like, "Отметить текущий трек как понравившийся");
-
-        // Dynamic hotkeys hint
-        hotkeyHint = Caption("", 20, 330, 536, 20, 8.25f, Dim);
+        resync = AddDeckKey("К эфиру", () => { radio.ResyncNow(); RefreshPanel(); }, symbol: Symbol.Sync);
+        resync.AccessibleDescription = "Синхронизировать трек и позицию с хостом";
+        pause.Primary = resync.Primary = true;
         UpdateHotkeyHint();
 
-        // Quality & Yandex Music
-        apply = ActionButton("Превосходное", 20, 358, 154, 34, () => SetQuality());
-        quality = Caption("Настройка качества в окне радио.\nОбычное приложение не затрагивается.", 184, 354, 372, 42, 8.5f, Dim);
-        library = ActionButton("Открыть Яндекс Музыку", 20, 402, 536, 36, async () => {
-            autoStatusOverride = null;
-            await radio.ShowPlayer(false);
-        });
+        apply = AddDeckKey("Превосходное", SetQuality);
+        toolTip.SetToolTip(apply, "Выбрать качество «Превосходное» только в окне радио");
+        quality = Caption("", 8.75f, Dim, align: ContentAlignment.MiddleCenter);
+        library = AddDeckKey("Открыть Яндекс Музыку", OpenPlayer);
+        toolTip.SetToolTip(library, "Открыть плеер Яндекс Музыки для входа или выбора трека");
 
-        guide = Caption("Войдите в Яндекс Музыку. Хост выбирает трек в этом окне.\nГостям не нужен общий плейлист или скачанные песни.", 20, 444, 536, 34, 9f, Paper);
-
-        // Consent + AutoStart + AutoConnect checkboxes
-        const string promise = "Я вошёл и разрешаю радио управлять моей библиотекой:\nвключать трек хоста, менять позицию и громкость,\nвыбирать качество «Превосходное».";
-        consent = new CheckBox { Bounds = new Rectangle(22, 486, 20, 50), AccessibleName = promise };
-        Controls.Add(consent);
-        var terms = Caption(promise, 46, 484, 510, 54, 9f, Dim);
-        terms.Click += (_, _) => { if (consent.Enabled) consent.Checked = !consent.Checked; };
-
-        const string autoText = "Запускать пульт вместе с игрой";
-        autoLaunch = new CheckBox {
-            Bounds = new Rectangle(22, 544, 20, 20),
-            Checked = settings.AutoStart,
-            AccessibleName = autoText
-        };
-        Controls.Add(autoLaunch);
-        var autoLabel = Caption(autoText, 46, 542, 510, 24, 9f, Dim);
-        autoLabel.Click += (_, _) => autoLaunch.Checked = !autoLaunch.Checked;
+        (consent, terms) = Choice("Я вошёл и разрешаю радио управлять моей библиотекой:\n" +
+            "включать трек хоста, менять позицию и громкость,\nвыбирать качество «Превосходное».", false);
+        (autoLaunch, autoLabel) = Choice("Запускать пульт вместе с игрой", settings.AutoStart);
         autoLaunch.CheckedChanged += (_, _) => {
             if (updatingChecks) return;
             settings.AutoStart = autoLaunch.Checked;
             SaveSettingsSafe();
         };
 
-        const string autoConnectText = "Подключаться автоматически после входа";
-        autoConnect = new CheckBox {
-            Bounds = new Rectangle(22, 572, 20, 20),
-            Checked = settings.AutoConnect,
-            AccessibleName = autoConnectText
-        };
-        Controls.Add(autoConnect);
-        var autoConnectLabel = Caption(autoConnectText, 46, 570, 510, 24, 9f, Dim);
-        autoConnectLabel.Click += (_, _) => { if (autoConnect.Enabled) autoConnect.Checked = !autoConnect.Checked; };
+        (autoConnect, autoConnectLabel) = Choice("Подключаться автоматически после входа", settings.AutoConnect);
         autoConnect.CheckedChanged += (_, _) => {
             if (updatingChecks) return;
             if (autoConnect.Checked && !consent.Checked && !radio.Enabled) {
@@ -290,16 +222,28 @@ internal sealed class ConsoleWindow : Form
             SaveSettingsSafe();
             RefreshPanel();
         };
-        toolTip.SetToolTip(autoConnect, "Включается после согласия на управление библиотекой. Если вход сохранён, радио подключится само.");
+        toolTip.SetToolTip(autoConnectLabel, "Включается после согласия на управление библиотекой. Если вход сохранён, радио подключится само.");
 
-        arm = ActionButton("Подключить радио", 20, 602, 536, 38, () => {
+        // This local declaration is independent of login, library consent and auto-connect.
+        (guestSubscription, guestLabel) = Choice("Подтверждаю, что у меня есть подписка на Яндекс Музыку",
+            settings.GuestSubscriptionConfirmed);
+        guestNote = Caption("Сохраняется один раз. Вход в свой аккаунт Яндекса обязателен.", 8.75f, Dim);
+        toolTip.SetToolTip(guestLabel, "Радио не проверяет подписку. Снимите отметку, чтобы отключить приём станции.");
+        guestSubscription.CheckedChanged += (_, _) => {
+            settings.GuestSubscriptionConfirmed = guestSubscription.Checked;
+            radio.ApplySettings(settings);
+            SaveSettingsSafe();
+            RefreshPanel();
+        };
+
+        arm = AddDeckKey("Подключить радио", () => {
             if (radio.Enabled) {
                 userDisconnected = true;
                 autoPhase = AutoConnectPhase.Stopped;
                 autoStatusOverride = null;
                 radio.Disconnect();
                 consent.Checked = false;
-            } else if (consent.Checked && radio.Ready) {
+            } else if (consent.Checked && radio.Ready && !radio.AuthRequired) {
                 userDisconnected = false;
                 autoPhase = AutoConnectPhase.Done;
                 autoStatusOverride = null;
@@ -307,10 +251,19 @@ internal sealed class ConsoleWindow : Form
                 SetQuality();
             }
             RefreshPanel();
-        }, main: true);
+        });
 
-        consent.CheckedChanged += (_, _) => RefreshPanel();
-
+        consent.CheckedChanged += (_, _) => { if (!updatingChecks) RefreshPanel(); };
+        RefreshPanel();
+        if (settings.WindowX is int wx && settings.WindowY is int wy && IsPositionVisible(wx, wy, Width)) {
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(wx, wy);
+            FitToScreen();
+        } else {
+            StartPosition = FormStartPosition.CenterScreen;
+        }
+        HandleCreated += (_, _) => ArrangePanel(force: true);
+        DpiChanged += (_, _) => BeginInvoke(new Action(() => ArrangePanel(force: true)));
         Move += (_, _) => {
             if (shownOnce && !closing && WindowState == FormWindowState.Normal) {
                 settings.WindowX = Location.X;
@@ -320,8 +273,6 @@ internal sealed class ConsoleWindow : Form
         };
 
         pulse.Tick += OnPulseTick;
-
-        RefreshPanel();
         Shown += (_, _) => {
             if (exitImmediately) { Close(); return; }
             shownOnce = true;
@@ -329,9 +280,15 @@ internal sealed class ConsoleWindow : Form
             pulse.Start();
         };
         FormClosing += Shutdown;
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
         ResumeLayout(true);
+    }
+
+    private async void OpenPlayer()
+    {
+        if (closing) return;
+        autoStatusOverride = null;
+        await radio.ShowPlayer(false);
+        if (!closing && !IsDisposed) RefreshPanel();
     }
 
     private void OnPulseTick(object? sender, EventArgs e)
@@ -395,7 +352,7 @@ internal sealed class ConsoleWindow : Form
         }
 
         if (autoPhase == AutoConnectPhase.WaitingReady) {
-            if (radio.Ready && radio.AuthChecked) {
+            if (radio.Ready && radio.AuthChecked && !radio.AuthRequired) {
                 autoPhase = AutoConnectPhase.Done;
                 autoStatusOverride = null;
                 updatingChecks = true;
@@ -427,7 +384,7 @@ internal sealed class ConsoleWindow : Form
                 autoPhase = AutoConnectPhase.WaitingReady;
             }
         } catch (Exception) {
-            if (!closing) {
+            if (!closing && autoPhase == AutoConnectPhase.OpeningPlayer) {
                 autoPhase = AutoConnectPhase.Stopped;
                 autoStatusOverride = "Автоподключение не удалось";
             }
@@ -533,10 +490,8 @@ internal sealed class ConsoleWindow : Form
         trayDuckItem.Text = radio.Ducked ? "Обычная громкость" : "Приглушить";
         trayDuckItem.Checked = radio.Ducked;
         bool hostActive = radio.Enabled && radio.IsHost;
-        trayPauseItem.Enabled = hostActive;
+        trayPauseItem.Available = trayNextItem.Available = trayPrevItem.Available = hostActive;
         trayPauseItem.Text = radio.Paused ? "Продолжить" : "Пауза";
-        trayNextItem.Enabled = hostActive;
-        trayPrevItem.Enabled = hostActive;
     }
 
     private static bool IsPositionVisible(int x, int y, int width)
@@ -562,17 +517,22 @@ internal sealed class ConsoleWindow : Form
         catch (Exception e) when (e is InvalidOperationException or Win32Exception) { return true; }
     }
 
+    private string qualityResult = "";
+
     private async void SetQuality()
     {
-        if (qualityBusy || radio.Player is not { Active: true } current) return;
+        if (qualityBusy || radio.AuthRequired || radio.Player is not { Active: true } current) return;
         qualityBusy = true;
-        apply.Enabled = false;
-        quality.Text = "Проверяю выбор в плеере…";
+        qualityResult = "";
+        RefreshPanel();
         var result = await Quality.SelectSuperb(current);
-        if (!closing) {
-            quality.Text = radio.Player == current ? result : "Нет подключения к плееру";
-            qualityBusy = false;
+        if (closing || IsDisposed) return;
+        qualityBusy = false;
+        if (radio.Player == current) {
+            qualityResult = result;
+            toolTip.SetToolTip(apply, result);
         }
+        RefreshPanel();
     }
 
     private void ScheduleSave() => saveAfter = Environment.TickCount64 + 400;
@@ -582,8 +542,9 @@ internal sealed class ConsoleWindow : Form
         saveAfter = 0;
         try {
             RadioSettings.Save(folder, settings);
+            saveFailed = false;
         } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-            level.Text = radio.Volume + " % • не сохранено";
+            saveFailed = true;
         }
     }
 
@@ -631,23 +592,24 @@ internal sealed class ConsoleWindow : Form
 
     private void UpdateVolumeLabel()
     {
-        if (radio.Muted) {
-            level.Text = $"{radio.Volume} % • без звука";
-        } else if (radio.Ducked) {
-            level.Text = $"{radio.Volume} % → {radio.EffectiveVolume} %";
-        } else {
-            level.Text = radio.Volume + " %";
-        }
+        level.Text = radio.Volume + " %";
+        level.ForeColor = radio.Muted ? Dim : Accent;
     }
 
     private void UpdateHotkeyHint()
     {
-        string volUp = settings.GetHotkey(HotkeyAction.VolumeUp).Format();
-        string volDn = settings.GetHotkey(HotkeyAction.VolumeDown).Format();
-        string muteKey = settings.GetHotkey(HotkeyAction.Mute).Format();
-        string duckKey = settings.GetHotkey(HotkeyAction.Duck).Format();
-        string nextKey = settings.GetHotkey(HotkeyAction.Next).Format();
-        hotkeyHint.Text = $"В игре: {volUp} / {volDn} громк.  •  {muteKey} звук  •  {duckKey} тише  •  {nextKey} след.";
+        string Binding(HotkeyAction action) => settings.GetHotkey(action).Format();
+        void Hint(Control control, string text, HotkeyAction action) =>
+            toolTip.SetToolTip(control, $"{text}   ·   {Binding(action)}");
+
+        toolTip.SetToolTip(slider, $"Громкость в игре: {Binding(HotkeyAction.VolumeUp)} / {Binding(HotkeyAction.VolumeDown)}");
+        Hint(mute, "Выключить или вернуть звук", HotkeyAction.Mute);
+        Hint(duck, "Временно приглушить или вернуть обычную громкость", HotkeyAction.Duck);
+        Hint(like, "Добавить трек в любимые или убрать из любимых", HotkeyAction.Like);
+        Hint(prev, "Предыдущий трек", HotkeyAction.Previous);
+        Hint(pause, "Приостановить или продолжить эфир", HotkeyAction.Pause);
+        Hint(next, "Следующий трек", HotkeyAction.Next);
+        Hint(resync, "Сверить трек и позицию с хостом", HotkeyAction.Resync);
     }
 
     private void RefreshPanel()
@@ -655,173 +617,95 @@ internal sealed class ConsoleWindow : Form
         bool on = radio.Enabled;
         bool reset = wasOn && !on;
         wasOn = on;
-        if (reset || radio.Player == null) {
+        bool playerReady = radio.Ready && !radio.AuthRequired;
+        if (reset || radio.Player == null || radio.AuthRequired) {
             updatingChecks = true;
             consent.Checked = false;
             updatingChecks = false;
         }
-        apply.Enabled = !qualityBusy && radio.Ready;
-        library.Text = radio.Player == null ? "Открыть Яндекс Музыку" : "Показать плеер Яндекс Музыки";
-        consent.Enabled = !on && radio.Ready;
+        if (on || (playerReady && radio.AuthChecked)) autoStatusOverride = null;
+        if ((radio.Player == null || radio.AuthRequired) && qualityResult.Length > 0) {
+            qualityResult = "";
+            toolTip.SetToolTip(apply, "Выбрать качество «Превосходное» только в окне радио");
+        }
+        apply.Enabled = !qualityBusy && playerReady;
+        apply.Text = qualityBusy ? "Настраиваю…" : on ? "Превосходное" : "Качество: Превосходное";
+        quality.Text = saveFailed ? "Не удалось сохранить настройки на этом ПК" : qualityResult;
+        quality.ForeColor = saveFailed || qualityResult == Quality.Manual ? Accent : Dim;
+        library.Text = on ? "Яндекс Музыка" : radio.Player == null ? "Открыть Яндекс Музыку" : "Показать Яндекс Музыку";
+        library.Primary = radio.AuthRequired || (!on && !(playerReady && radio.AuthChecked));
+        consent.Enabled = !on && playerReady;
         autoConnect.Enabled = settings.AutoConnect || consent.Checked || on;
-        arm.Enabled = on || (consent.Checked && radio.Ready);
+        terms.ForeColor = consent.Enabled ? Paper : Dim;
+        autoConnectLabel.ForeColor = autoConnect.Enabled ? Paper : Dim;
+        arm.Enabled = on || (consent.Checked && playerReady);
         arm.Text = on ? "Отключить радио" : "Подключить радио";
+        arm.Primary = !on;
 
-        bool hostOn = on && radio.IsHost;
-        prev.Enabled = pause.Enabled = next.Enabled = hostOn;
-        resync.Enabled = on && radio.IsGuest;
-        like.Enabled = on && radio.Ready;
-
+        prev.Enabled = pause.Enabled = next.Enabled = on && radio.IsHost;
+        resync.Enabled = on && radio.IsGuest && radio.HasHostProgram && radio.InVehicle &&
+            !radio.AuthRequired && !radio.NeedsGuestConfirmation;
+        guestSubscription.Enabled = on && radio.IsGuest;
+        guestLabel.ForeColor = radio.NeedsGuestConfirmation ? Accent : Dim;
+        guestLabel.Text = guestSubscription.Checked ? "Подписка • моя отметка на этом ПК" : guestSubscription.AccessibleName;
+        like.Enabled = on && playerReady && !radio.NeedsGuestConfirmation && (!radio.IsGuest || radio.HasHostProgram);
         pause.Text = radio.Paused ? "Продолжить" : "Пауза эфира";
+        pause.IconShape = radio.Paused ? Symbol.Play : Symbol.Pause;
         mute.Text = radio.Muted ? "Вернуть звук" : "Без звука";
-        duck.Text = radio.Ducked ? "Приглушено" : "Приглушить";
+        mute.ForeColor = radio.Muted ? Accent : Paper;
+        duck.Text = radio.Ducked ? $"Тише: {radio.EffectiveVolume} %" : "Приглушить";
         duck.ForeColor = radio.Ducked ? Accent : Paper;
         like.Text = radio.TrackLiked ? "♥ В любимых" : "♥ Лайк";
         like.ForeColor = radio.TrackLiked ? HeartRed : Paper;
-
         UpdateVolumeLabel();
 
-        if (radio.HasFreshFrame) {
-            string roleText = radio.CurrentRole switch {
-                Role.Host => "ХОСТ",
-                Role.Guest => "ГОСТЬ",
-                Role.Solo => "ОДИН ИГРОК",
-                _ => "ОЖИДАНИЕ"
-            };
-            string seatText = radio.InVehicle ? "В МАШИНЕ" : "ВНЕ МАШИНЫ";
-            mode.Text = radio.IsHost && radio.SeatedListeners > 0
-                ? $"{roleText} / {seatText} • СЛУШАЮТ: {radio.SeatedListeners}"
-                : $"{roleText} / {seatText}";
-        } else {
-            mode.Text = radio.Info.Length == 0 ? "ОЖИДАНИЕ ПОДКЛЮЧЕНИЯ" : radio.Info.ToUpperInvariant();
-        }
-
-        bool signedIn = radio.Player != null && radio.Ready && !radio.AuthRequired && (radio.AuthChecked || radio.Enabled);
-        guide.Text = signedIn
-            ? "Вход в Яндекс Музыку выполнен. Хост выбирает трек в окне плеера.\nГостям не нужен общий плейлист или скачанные песни."
-            : "Войдите в Яндекс Музыку. Хост выбирает трек в этом окне.\nГостям не нужен общий плейлист или скачанные песни.";
-
+        string role = radio.CurrentRole switch {
+            Role.Host => "ХОСТ", Role.Guest => "ГОСТЬ", Role.Solo => "ОДИН ИГРОК", _ => "ОЖИДАНИЕ"
+        };
+        string seat = radio.InVehicle ? "В машине" : "Вне машины";
+        string listeners = radio.IsHost && radio.SeatedListeners > 0 ? $"   ·   Слушают: {radio.SeatedListeners}" : "";
+        mode.Text = !on ? "ПОДКЛЮЧЕНИЕ" : !radio.HasFreshFrame ? "ОЖИДАНИЕ ИГРЫ" : $"{role}   /   {seat}{listeners}";
         UpdateSyncBadge();
-        track.Text = string.IsNullOrWhiteSpace(radio.DisplayTitle) ? radio.Title : radio.DisplayTitle;
-        if (autoStatusOverride != null) {
-            state.Text = autoStatusOverride;
-        } else if (!on && signedIn && radio.DesktopBar && consent.Checked) {
-            state.Text = "Готово к подключению • нажмите «Подключить радио»";
-        } else {
-            state.Text = radio.Status;
-        }
+        track.Text = string.IsNullOrWhiteSpace(radio.Title) ? "Яндекс Музыка" : radio.Title;
+        artist.Text = autoStatusOverride != null && autoStatusOverride != radio.Status ? autoStatusOverride
+            : !string.IsNullOrWhiteSpace(radio.Artist) ? radio.Artist
+            : !on ? "Один эфир для всех машин"
+            : radio.IsGuest ? "Песни выбирает ведущий" : "Яндекс Музыка";
+        // Never substitute connection prompts, timing or quality messages for the live status.
+        state.Text = radio.Status;
+        timeline.SetTime(radio.TrackPositionMs, radio.TrackDurationMs);
+        ArrangePanel();
     }
 
     private void UpdateSyncBadge()
     {
-        if (radio.AdapterOutdated) {
-            syncBadge.Text = "● ОБНОВИТЕ WINMM.dll";
-            syncBadge.ForeColor = ErrRed;
-            return;
-        }
-        if (!radio.Enabled) {
-            if (radio.Player != null && radio.AuthRequired) {
-                syncBadge.Text = "● НУЖЕН ВХОД";
-                syncBadge.ForeColor = Accent;
-            } else if (radio.Player != null && radio.Ready && radio.AuthChecked) {
-                syncBadge.Text = radio.DesktopBar ? "● ВХОД ВЫПОЛНЕН" : "● УЗКОЕ ОКНО";
-                syncBadge.ForeColor = radio.DesktopBar ? OkGreen : Accent;
-            } else if (radio.Player != null) {
-                syncBadge.Text = "● ЗАГРУЗКА…";
-                syncBadge.ForeColor = Accent;
-            } else {
-                syncBadge.Text = "● ОТКЛЮЧЕНО";
-                syncBadge.ForeColor = InfoGray;
-            }
-            return;
-        }
-        string sign = radio.DriftMs >= 0 ? "+" : "";
-        switch (radio.SyncHealth) {
-            case SyncState.Synced:
-                syncBadge.Text = radio.IsGuest
-                    ? $"● СИНХРОННО Δ {sign}{radio.DriftMs} мс • RTT {radio.RttMs} мс"
-                    : "● В ЭФИРЕ";
-                syncBadge.ForeColor = OkGreen;
-                break;
-            case SyncState.Adjusting:
-                syncBadge.Text = $"● ПОДСТРОЙКА Δ {sign}{radio.DriftMs} мс";
-                syncBadge.ForeColor = Accent;
-                break;
-            case SyncState.Buffering:
-                syncBadge.Text = "● БУФЕРИЗАЦИЯ";
-                syncBadge.ForeColor = Accent;
-                break;
-            case SyncState.Desynced:
-                syncBadge.Text = $"● РАССИНХРОН Δ {sign}{radio.DriftMs} мс";
-                syncBadge.ForeColor = ErrRed;
-                break;
-            case SyncState.Missing:
-                syncBadge.Text = "● НЕТ ДОСТУПА";
-                syncBadge.ForeColor = ErrRed;
-                break;
-            default:
-                syncBadge.Text = "● ОЖИДАНИЕ";
-                syncBadge.ForeColor = InfoGray;
-                break;
-        }
+        (syncBadge.Text, syncBadge.ForeColor) = radio switch {
+            { AuthRequired: true } => ("●  НУЖЕН ВХОД", Accent),
+            { Enabled: false, Player: null } => ("●  ОТКЛЮЧЕНО", Dim),
+            { Enabled: false, Ready: true, AuthChecked: true } => radio.DesktopBar
+                ? ("●  ПЛЕЕР ГОТОВ", OkGreen) : ("●  УЗКОЕ ОКНО", Accent),
+            { Enabled: false } => ("●  ЗАГРУЗКА…", Accent),
+            { Broadcasting: true, InVehicle: false } => ("●  ЭФИР ДЛЯ ГОСТЕЙ", Accent),
+            { NeedsGuestConfirmation: true } => ("●  ПОДТВЕРЖДЕНИЕ", Accent),
+            { SyncHealth: SyncState.Missing } => ("●  Нужна помощь", Accent),
+            { AdapterOutdated: true } => ("●  ОБНОВИТЕ WINMM.dll", ErrRed),
+            { HasFreshFrame: false } => ("●  ОЖИДАНИЕ", Dim),
+            { IsHost: true, Paused: true } => ("●  ПАУЗА", Accent),
+            { Broadcasting: true } => ("●  В ЭФИРЕ", Accent),
+            { SyncHealth: SyncState.Synced, IsGuest: true } => ("●  СИНХРОННО", OkGreen),
+            { SyncHealth: SyncState.Synced } => ("●  В ЭФИРЕ", Accent),
+            { SyncHealth: SyncState.Adjusting } => ("●  ПОДСТРОЙКА", Accent),
+            { SyncHealth: SyncState.Buffering } => ("●  БУФЕРИЗАЦИЯ", Accent),
+            { SyncHealth: SyncState.Desynced } => ("●  РАССИНХРОН", ErrRed),
+            _ => ("●  ОЖИДАНИЕ", Dim)
+        };
     }
 
-    private Label Caption(string text, int x, int y, int w, int h, float size, Color color, bool bold = false,
-        ContentAlignment align = ContentAlignment.MiddleLeft, Control? parent = null)
+    private void ShowSyncDetails(object? sender, EventArgs e)
     {
-        var label = new Label {
-            Text = text,
-            Bounds = new Rectangle(x, y, w, h),
-            Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular),
-            TextAlign = align,
-            ForeColor = color,
-            UseMnemonic = false,
-            AutoEllipsis = true
-        };
-        (parent ?? this).Controls.Add(label);
-        return label;
-    }
-
-    private Button CompactButton(string text, int x, int y, int width, int height, Action action)
-    {
-        var b = new Button {
-            Bounds = new Rectangle(x, y, width, height),
-            FlatStyle = FlatStyle.Flat,
-            Text = text,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            BackColor = PanelInk,
-            ForeColor = Dim,
-            Cursor = Cursors.Hand,
-            UseMnemonic = false
-        };
-        b.FlatAppearance.BorderSize = 0;
-        b.Click += (_, _) => action();
-        Controls.Add(b);
-        return b;
-    }
-
-    private Button ActionButton(string text, int x, int y, int width, int height, Action action, bool main = false)
-    {
-        var b = new Button {
-            Bounds = new Rectangle(x, y, width, height),
-            FlatStyle = FlatStyle.Flat,
-            Text = text,
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-            BackColor = main ? Accent : PanelInk,
-            ForeColor = main ? Coal : Paper,
-            Cursor = Cursors.Hand,
-            UseMnemonic = false
-        };
-        b.FlatAppearance.BorderSize = 0;
-        b.Click += (_, _) => action();
-        b.Paint += (_, e) => {
-            if (b.Enabled) return;
-            e.Graphics.Clear(main ? Color.FromArgb(80, 70, 44) : PanelInk);
-            TextRenderer.DrawText(e.Graphics, b.Text, b.Font, b.ClientRectangle, main ? Accent : Dim,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-        };
-        Controls.Add(b);
-        return b;
+        toolTip.SetToolTip(syncBadge, radio.IsGuest && radio.HasFreshFrame
+            ? $"Смещение: {radio.DriftMs:+0;-0;0} мс   ·   RTT: {radio.RttMs} мс"
+            : radio.AdapterOutdated ? "Обновите WINMM.dll" : "");
     }
 
     private static Icon CreateAmberIcon()
@@ -830,15 +714,7 @@ internal sealed class ConsoleWindow : Form
         using (var g = Graphics.FromImage(bmp)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
-            using var bg = new SolidBrush(Coal);
-            g.FillEllipse(bg, 1, 1, 30, 30);
-            using var ring = new Pen(Accent, 2.5f);
-            g.DrawEllipse(ring, 2, 2, 28, 28);
-            using var wavePen = new Pen(Accent, 2.2f);
-            g.DrawArc(wavePen, 7, 7, 18, 18, -45, 90);
-            g.DrawArc(wavePen, 7, 7, 18, 18, 135, 90);
-            using var dot = new SolidBrush(Accent);
-            g.FillEllipse(dot, 12, 12, 8, 8);
+            DrawMark(g);
         }
         IntPtr hIcon = bmp.GetHicon();
         try {

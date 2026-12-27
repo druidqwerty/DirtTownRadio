@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace DirtRadio;
 
-internal static class Checks
+internal static partial class Checks
 {
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TOPMOST = 0x00000008;
@@ -61,6 +61,8 @@ internal static class Checks
         }
 
         TestTuner();
+        TestHostStation();
+        TestGuestTuning();
         TestMixer();
         TestBridge();
         TestYandexAndTrack();
@@ -372,7 +374,7 @@ internal static class Checks
         Assert(tuner.Decide(f with { Song = 0 }, a, 5100).Command == Command.Pause);
         Assert(tuner.Decide(f with { Role = Role.Waiting }, a, 5100).Command == Command.Pause);
         Assert(tuner.Decide(f with { Position = 149999 }, a, 5100).Command == Command.Pause);
-        Assert(tuner.Decide(f, a with { Duration = 160000 }, 5220).Command == Command.Missing);
+        Assert(tuner.Decide(f, a with { Duration = 160000 }, 5220).Command == Command.Quiet && tuner.Issue == TuneIssue.Duration);
         Assert(tuner.Decide(f, a with { Reliable = false }, 5220).Command == Command.Quiet);
         Assert(tuner.Decide(f, a with { Playing = false }, 5220).Command == Command.Start);
 
@@ -450,7 +452,7 @@ internal static class Checks
         guest2Gate.Grant(202, 1, guest2Frame, hostTrack with { Position = 30320 }, 40, 20320);
         Assert(guest2Gate.CanHear(202, 1, guest2Frame, 20360, 40, true, false, false));
         Assert(!guest2Gate.CanHear(202, 1, guest2Frame with { Flags = 3 }, 20360, 40, true, false, false));
-        Assert(hostTuner.Decide(hostOnFoot with { Flags = 0, Stamp = 20300 }, hostTrack with { Position = 30300 }, 20300).Command == Command.Pause);
+        Assert(hostTuner.Decide(hostOnFoot with { Flags = 0, Stamp = 20300, SeatedListeners = 0 }, hostTrack with { Position = 30300 }, 20300).Command == Command.Pause);
 
         // 300-track stress loop (1200 assertions)
         for (int i = 0; i < 300; ++i) {
@@ -885,7 +887,7 @@ internal static class Checks
         var uiDir = Path.Combine(Path.GetTempPath(), "DirtRadio-UI-" + Guid.NewGuid().ToString("N"));
         try {
             using (var defaultForm = new ConsoleWindow()) {
-                Assert(defaultForm.Controls.OfType<CheckBox>().Count() == 3);
+                Assert(defaultForm.Controls.OfType<CheckBox>().Count() == 4);
             }
 
             using var form = new ConsoleWindow(settingsFolder: uiDir);
@@ -900,7 +902,7 @@ internal static class Checks
             }
 
             var checks = form.Controls.OfType<CheckBox>().ToArray();
-            Assert(checks.Length == 3);
+            Assert(checks.Length == 4);
             var consent = checks.Single(c => (c.AccessibleName ?? "").Contains("разрешаю"));
             var autoLaunch = checks.Single(c => c.AccessibleName == "Запускать пульт вместе с игрой");
             var autoConnect = checks.Single(c => c.AccessibleName == "Подключаться автоматически после входа");
@@ -929,7 +931,9 @@ internal static class Checks
             Assert(autoConnect.Bottom < arm.Top && autoConnectLabel.Bottom < arm.Top);
 
             using var orphanAuto = new ConsoleWindow(new LaunchOptions(true, int.MaxValue), uiDir);
-            Assert(orphanAuto.Controls.OfType<CheckBox>().Count() == 3);
+            Assert(orphanAuto.Controls.OfType<CheckBox>().Count() == 4);
+
+            TestStationScreens(form, uiDir, screenshotPath);
 
             // SettingsDialog geometry & controls
             var loaded = RadioSettings.Load(uiDir);

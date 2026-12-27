@@ -122,6 +122,8 @@ internal sealed class RadioSettings
     public bool Muted { get; set; } = false;
     public bool AutoStart { get; set; } = true;
     public bool AutoConnect { get; set; } = false;
+    // A local acknowledgement only. Never a credential, a licence check or playback permission.
+    public bool GuestSubscriptionConfirmed { get; set; }
     public bool OsdEnabled { get; set; } = true;
     public OsdCorner OsdCorner { get; set; } = OsdCorner.TopRight;
     public double OsdDurationSec { get; set; } = 3.5;
@@ -154,6 +156,7 @@ internal sealed class RadioSettings
             Muted = Muted,
             AutoStart = AutoStart,
             AutoConnect = AutoConnect,
+            GuestSubscriptionConfirmed = GuestSubscriptionConfirmed,
             OsdEnabled = OsdEnabled,
             OsdCorner = OsdCorner,
             OsdDurationSec = OsdDurationSec,

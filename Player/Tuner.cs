@@ -24,6 +24,9 @@ internal sealed record Track(
     public static bool Ids(ulong id, ulong album) => id is > 0 and <= 999999999999 && album <= 999999999999;
     public bool Valid => Ids(Id, Album) && Reliable && Duration is >= 1000 and <= 86400000 && Position >= 0 && Position < Duration;
     public bool Matches(Frame f) => Id == f.Song && (f.Album == 0 || Album == f.Album);
+    // A whole-second DOM clock may truncate a fractional MediaSession duration.
+    // Same tolerance as clock() in controls.js; never substitutes for matching IDs.
+    public bool DurationConflict(Frame f) => Duration > 0 && Math.Abs((long)Duration - f.Length) >= 1100;
     public bool PageMatches(Frame f) => Page == f.Song && (f.Album == 0 || PageAlbum == f.Album);
     public string DisplayTitle
     {
@@ -61,24 +64,44 @@ internal sealed class Tuner
     private const int StallTimeoutMs = 6000;
     private const int StallCooldownMs = 7000;
     private const int MaxStallRecoveries = 2;
-    private const int MaxSelectAttempts = 3;
-    private const int MissingTimeoutMs = 20000;
+    private readonly GuestSelection selection = new();
+    private bool browserPaused;
+    private long switchingUntil;
+    private ulong switchingFrom;
+    private int skipFailures;
+    private ulong skipSong, skipAlbum;
+    public TuneIssue Issue => selection.Issue;
 
     private ulong seen, album, target, targetAlbum, held;
-    private long anchor, lastMovement, lastRequest, selectionAt, firstRequest;
+    private long anchor, lastMovement, lastRequest;
     private long lastSeekAt, postSeekGraceUntil, softDriftSince, stableListenSince, stallSince, lastStallRecoveryAt;
-    private int position, attempts, hardDriftStreak, consecutiveSeeks, stallObserved = -1, stallRecoveryAttempts;
+    private int position, hardDriftStreak, consecutiveSeeks, stallObserved = -1, stallRecoveryAttempts;
     private bool active, manual, inSync, stallRecoveryPending, awaitingStallRestart;
 
-    public bool Paused => manual;
+    public bool Paused => manual || browserPaused;
     public bool NextPending { get; private set; }
     public bool PreviousPending { get; private set; }
     public SyncState Health { get; private set; } = SyncState.Idle;
     public int DriftMs { get; private set; }
     public bool ForceResyncPending { get; private set; }
 
-    public void Next() => NextPending = true;
-    public void Previous() => PreviousPending = true;
+    private void QueueSkip(bool forward)
+    {
+        NextPending = forward;
+        PreviousPending = !forward;
+        skipFailures = 0;
+        skipSong = seen;
+        skipAlbum = album;
+    }
+    public void Next() => QueueSkip(true);
+    public void Previous() => QueueSkip(false);
+    public void CancelSkip() => NextPending = PreviousPending = false;
+
+    public void Rejected(Command cmd, long now)
+    {
+        if (cmd is Command.Select or Command.Start) selection.Attempt(cmd, now, false);
+        if (cmd is Command.Next or Command.Previous && ++skipFailures >= 3) NextPending = PreviousPending = false;
+    }
 
     public void RequestResync()
     {
@@ -89,9 +112,7 @@ internal sealed class Tuner
         consecutiveSeeks = 0;
         softDriftSince = 0;
         hardDriftStreak = 0;
-        firstRequest = 0;
-        selectionAt = 0;
-        attempts = 0;
+        selection.Restart();
         stallSince = 0;
         stallRecoveryAttempts = 0;
         stallRecoveryPending = false;
@@ -100,15 +121,20 @@ internal sealed class Tuner
 
     public void Toggle()
     {
-        manual = !manual;
+        manual = !Paused;
+        browserPaused = false;
+        NextPending = PreviousPending = false;
+        switchingUntil = 0;
         held = manual ? 0 : seen;
         lastRequest = 0;
     }
 
     public void PrepareHostNavigation()
     {
-        active = false;
-        manual = false;
+        Health = SyncState.Waiting;
+        active = manual = browserPaused = false;
+        NextPending = PreviousPending = false;
+        switchingUntil = 0;
         held = 0;
         ResetMotion();
     }
@@ -116,8 +142,12 @@ internal sealed class Tuner
     public void ResetTarget()
     {
         target = targetAlbum = 0;
-        attempts = 0;
-        firstRequest = selectionAt = lastRequest = 0;
+        Health = SyncState.Waiting;
+        DriftMs = 0;
+        CancelSkip();
+        selection.Reset();
+        ForceResyncPending = false;
+        lastRequest = 0;
         lastSeekAt = postSeekGraceUntil = softDriftSince = stableListenSince = 0;
         inSync = false;
         hardDriftStreak = 0;
@@ -153,8 +183,13 @@ internal sealed class Tuner
     {
         if (cmd == Command.Like) return;
         lastRequest = now;
-        if (cmd == Command.Next) { NextPending = false; manual = false; }
-        if (cmd == Command.Previous) { PreviousPending = false; manual = false; }
+        if (cmd is Command.Next or Command.Previous) {
+            NextPending = PreviousPending = false;
+            active = manual = browserPaused = false;
+            switchingFrom = seen;
+            switchingUntil = now + 1700;
+            held = 0;
+        }
         if (cmd == Command.Pause && stallRecoveryPending) {
             stallRecoveryPending = false;
             stallRecoveryAttempts++;
@@ -185,15 +220,22 @@ internal sealed class Tuner
             stableListenSince = 0;
             inSync = wasInSync;
         }
-        if (cmd is Command.Open or Command.Select) {
-            ForceResyncPending = false;
-            if (firstRequest == 0) firstRequest = now;
-            if (cmd == Command.Select) { attempts++; selectionAt = now; }
-            else selectionAt = 0;
-        }
+        if (cmd is Command.Open or Command.Select) ForceResyncPending = false;
+        if (target != 0 && cmd is Command.Open or Command.Select or Command.Start) selection.Attempt(cmd, now, true);
         if ((cmd == Command.Seek && !keepSyncedSeek) ||
             cmd is Command.Next or Command.Previous or Command.Start or Command.Open or Command.Select)
             ResetMotion();
+    }
+
+    private Decision SelectGuest(Frame f, Track t, long now)
+    {
+        var command = selection.Decide(f, t, now);
+        Health = command == Command.Missing ? SyncState.Missing : selection.Issue switch {
+            TuneIssue.SignIn => SyncState.Waiting,
+            TuneIssue.Timeline or TuneIssue.Duration => SyncState.Buffering,
+            _ => SyncState.Adjusting
+        };
+        return new(command);
     }
 
     public Decision Decide(Frame f, Track t, long now)
@@ -213,6 +255,8 @@ internal sealed class Tuner
         bool cooled = lastRequest == 0 || now - lastRequest >= 650;
 
         if (!f.Fresh(now) || f.Role == Role.Waiting) {
+            if (target != 0) ResetTarget();
+            NextPending = PreviousPending = false;
             if (t.Playing && !manual && t.Id != 0) held = t.Id;
             active = false;
             DriftMs = 0;
@@ -223,6 +267,7 @@ internal sealed class Tuner
 
         if (f.Role is Role.Solo or Role.Host) {
             DriftMs = 0;
+            if (!f.NeedsHost || t.Id != skipSong || t.Album != skipAlbum) CancelSkip();
             if (!f.NeedsHost) {
                 if (t.Playing && !manual && t.Id != 0) held = t.Id;
                 active = false;
@@ -242,12 +287,23 @@ internal sealed class Tuner
                 Health = SyncState.Idle;
                 return stop;
             }
+            // A transition may expose the previous ID and a short, synthetic pause.
+            // Only the radio's explicit Pause command latches. A Play on the site
+            // always recovers a web pause, including when the user picks a new song.
+            if (now < switchingUntil && (t.Id == 0 || t.Id == switchingFrom)) {
+                Health = SyncState.Adjusting;
+                ResetMotion();
+                return quiet;
+            }
+            switchingUntil = 0;
+            if (changed) browserPaused = false;
             if (!t.Playing) {
-                if (active && !changed && held == 0) manual = true; // the host paused in the official player
+                if (active && !changed && held == 0 && t.Id != 0) browserPaused = true;
                 active = false;
                 Health = held != 0 && held == t.Id ? SyncState.Adjusting : SyncState.Idle;
                 return held != 0 && held == t.Id && cooled ? new(Command.Start) : quiet;
             }
+            browserPaused = false;
             held = 0; active = true;
             if (!moving) {
                 Health = SyncState.Buffering;
@@ -260,66 +316,41 @@ internal sealed class Tuner
         NextPending = false;
         PreviousPending = false;
         held = 0;
-        active = manual = false;
+        active = manual = browserPaused = false;
 
         if (!f.HasProgram(now)) {
             DriftMs = 0;
-            inSync = false;
-            postSeekGraceUntil = 0;
-            softDriftSince = 0;
-            hardDriftStreak = 0;
-            stallSince = 0;
-            stallObserved = -1;
+            if (target != 0) ResetTarget();
             Health = SyncState.Waiting;
             ResetMotion();
             return stop;
         }
 
         if (target != f.Song || targetAlbum != f.Album) {
+            bool replacing = target != 0;
             ResetTarget();
             target = f.Song;
             targetAlbum = f.Album;
+            selection.Begin(now, replacing);
             cooled = true;
             moving = false;
         }
 
-        if (!t.Matches(f)) {
+        if (!t.Matches(f) || t.AuthRequired || t.DurationConflict(f)) {
             DriftMs = 0;
+            if (inSync) {
+                // Local manual skip or stale metadata: revoke immediately, but
+                // don't let the previous song's seek backoff delay rejoining.
+                selection.Begin(now, true);
+                lastSeekAt = stableListenSince = 0;
+                consecutiveSeeks = stallRecoveryAttempts = 0;
+            }
             inSync = false;
-            postSeekGraceUntil = 0;
-            softDriftSince = 0;
+            postSeekGraceUntil = softDriftSince = stallSince = 0;
             hardDriftStreak = 0;
-            stallSince = 0;
             stallObserved = -1;
-            if (!t.Ready) {
-                Health = SyncState.Waiting;
-                return quiet;
-            }
-            if (firstRequest != 0 && (now - firstRequest > MissingTimeoutMs || (attempts >= MaxSelectAttempts && now - selectionAt > 4000))) {
-                Health = SyncState.Missing;
-                return new(Command.Missing);
-            }
-            if (!t.PageMatches(f)) {
-                Health = SyncState.Adjusting;
-                return firstRequest == 0 || ForceResyncPending ? new(Command.Open) : quiet;
-            }
-            if (attempts >= MaxSelectAttempts || (selectionAt != 0 && now - selectionAt < 4500 && !ForceResyncPending)) {
-                Health = SyncState.Adjusting;
-                return quiet;
-            }
-            Health = SyncState.Adjusting;
-            return new(Command.Select);
-        }
-
-        // Track matched (either via automation or user clicking Play manually): clear any Missing/Select state immediately.
-        firstRequest = 0;
-        selectionAt = 0;
-        attempts = 0;
-
-        if (t.Duration > 0 && Math.Abs(t.Duration - f.Length) > 850) {
-            DriftMs = 0;
-            Health = SyncState.Missing;
-            return new(Command.Missing);
+            ResetMotion();
+            return SelectGuest(f, t, now);
         }
 
         long desired = f.Target(now);
@@ -341,16 +372,17 @@ internal sealed class Tuner
             hardDriftStreak = 0;
             stallSince = 0;
             stallObserved = -1;
-            Health = SyncState.Adjusting;
-            return (cooled || awaitingStallRestart) ? new(Command.Start) : quiet;
+            if (!cooled && !awaitingStallRestart) { Health = SyncState.Buffering; return quiet; }
+            return SelectGuest(f, t, now);
         }
 
         if (!t.Valid) {
             DriftMs = 0;
-            Health = SyncState.Buffering;
-            return quiet;
+            return SelectGuest(f, t, now);
         }
 
+        // A real matching playback (including a manual click) wins even after a timeout.
+        selection.Reset();
         long diff = t.Position - desired;
         DriftMs = (int)Math.Clamp(diff, int.MinValue, int.MaxValue);
         long absDrift = Math.Abs(diff);
