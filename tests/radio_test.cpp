@@ -66,7 +66,7 @@ void airTests() {
     }
 }
 void mediaTests() {
-    CHECK(AdapterVersion==0x00030000u && Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 &&
+    CHECK(AdapterVersion==0x00040000u && Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 &&
           offsetof(Lane,reserved)==44 && offsetof(Lane,album)==48 && offsetof(Lane,tail)==56);
     Lane song{};song.magic=Magic;song.role=static_cast<uint32_t>(Role::Host);song.stamp=100000;
     song.track=MaxMediaId;song.album=MaxMediaId;song.duration=10000;song.position=1000;song.flags=Enabled|Playing;
@@ -466,6 +466,14 @@ void jitterAndOutageTests() {
         CHECK(guest.take(1, reply, 61980));
         guest.project(61980, lane);
         CHECK(lane.track == 708 && lane.duration == 50000 && lane.position == 49040);
+
+        // A same-song jitter correction must not resurrect an expired programme.
+        CHECK(guest.request(1, 62400, true, ping));
+        reply.echo = ping.echo; reply.pos = 49990;
+        CHECK(guest.take(1, reply, 62480)); // prevPos 49540, compensated position 50000
+        guest.project(62480, lane);
+        CHECK(!lane.track && !guest.state.track && guest.accepted == ping.echo);
+        CHECK(!guest.take(1, reply, 62481));
 
         // advance() overflow guard.
         CHECK(advance(1000, 10000, UINT64_MAX) == 10000);

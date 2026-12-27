@@ -54,7 +54,8 @@ internal static partial class Checks
     [STAThread]
     private static void Main(string[] args)
     {
-        ApplicationConfiguration.Initialize();
+        bool headless = args.Length == 1 && args[0] == "--headless";
+        if (!headless) ApplicationConfiguration.Initialize();
         if (args.Length == 1 && args[0] == "--web-fixture") {
             WebFixture.Run();
             return;
@@ -70,7 +71,7 @@ internal static partial class Checks
         TestLaunchOptionsAndSettings();
         TestDiagnosticsAndSanitizer();
         TestOverlayPosition();
-        TestUiAndDialogs(args.Length == 1 ? args[0] : null);
+        if (!headless) TestUiAndDialogs(args.Length == 1 ? args[0] : null);
 
         Console.WriteLine("PASS: " + total + " player checks, no media");
     }
@@ -531,6 +532,15 @@ internal static partial class Checks
         Bridge.Publish(v, ref serial, 1111, Role.Guest, a);
         Assert(v.ReadUInt64(80) == 0 && v.ReadUInt64(112) == 0 && v.ReadUInt32(96) == 1);
 
+        // A restarted writer must not reuse its predecessor's sequence or publish an auth prompt.
+        foreach (int previous in new[] { 2, 3, int.MaxValue - 1, int.MaxValue, -2 }) {
+            serial = 0;
+            v.Write(64, previous);
+            Bridge.Publish(v, ref serial, 1112, Role.Host, a with { AuthRequired = true });
+            Assert(v.ReadInt32(64) == unchecked((previous & ~1) + 2));
+            Assert(v.ReadUInt64(80) == 0 && v.ReadUInt64(112) == 0 && v.ReadUInt32(96) == 1);
+        }
+
         // Snapshot with v0.3.0 SeatedListeners, ConnectedPeers, AdapterVersion
         v.Write(0, 2);
         v.Write(4, Bridge.Magic);
@@ -617,10 +627,17 @@ internal static partial class Checks
         var adapterCheck = diagV030.Checks.Single(c => c.Name == "Адаптер WINMM.dll");
         Assert(adapterCheck.Level == DiagLevel.Ok);
         Assert(adapterCheck.Detail.Contains("v0.3.0") && !adapterCheck.Detail.Contains("v3.0.0"));
+        typeof(Radio).GetProperty(nameof(Radio.AdapterVersion))!.SetValue(radio, 0x00040000u);
+        Assert(!radio.AdapterOutdated && radio.GetDiagnostics().Checks.Single(c => c.Name == "Адаптер WINMM.dll").Detail.Contains("v0.4.0"));
         typeof(Radio).GetProperty(nameof(Radio.AdapterVersion))!.SetValue(radio, 0x00020000u);
         Assert(radio.AdapterOutdated);
         Assert(radio.GetDiagnostics().Checks.Single(c => c.Name == "Адаптер WINMM.dll").Level == DiagLevel.Warn);
 
+        var selected = new Track(111, 222, 0, 9000, true, "Fixture");
+        Assert(Radio.CanLike((111, 222), selected));
+        Assert(!Radio.CanLike((111, 222), selected with { Id = 333 }));
+        Assert(!Radio.CanLike((111, 222), selected with { Album = 444 }));
+        Assert(!Radio.CanLike((111, 222), selected with { AuthRequired = true }));
         var hostRadio = new Radio(12345);
         Assert(!hostRadio.Enabled && !hostRadio.AuthChecked);
     }
@@ -712,6 +729,23 @@ internal static partial class Checks
             var cloned = reloaded.Clone();
             cloned.Hotkeys[HotkeyAction.Mute] = default;
             Assert(reloaded.GetHotkey(HotkeyAction.Mute) != default);
+
+            Assert(!reloaded.GuestSubscriptionConfirmed);
+            reloaded.GuestSubscriptionConfirmed = true;
+            RadioSettings.Save(settingsDir, reloaded);
+            Assert(RadioSettings.Load(settingsDir).Clone().GuestSubscriptionConfirmed);
+            reloaded.GuestSubscriptionConfirmed = false;
+            reloaded.AutoStart = false;
+            RadioSettings.Save(settingsDir, reloaded);
+            Assert(!RadioSettings.Load(settingsDir).GuestSubscriptionConfirmed);
+            foreach (string invalid in new[] { "{", "null" }) {
+                File.WriteAllText(Path.Combine(settingsDir, "settings.json"), invalid);
+                var recovered = RadioSettings.Load(settingsDir);
+                Assert(!recovered.AutoStart && !recovered.AutoConnect && !recovered.GuestSubscriptionConfirmed);
+                RadioSettings.Save(settingsDir, recovered);
+                Assert(!RadioSettings.LoadAutoStart(settingsDir));
+            }
+            RadioSettings.SaveAutoStart(settingsDir, true);
 
             // Clamping out-of-range values
             File.WriteAllText(Path.Combine(settingsDir, "settings.json"),
@@ -826,6 +860,12 @@ internal static partial class Checks
             Assert(!report.Contains("76561198999994321") && !report.Contains("76561198111112222"));
             Assert(!report.Contains("PrivatePerson") && !report.Contains("hidden_secret"));
             Assert(!report.Contains("SUPER_SECRET_COOKIE_DATA_NEVER_READ"));
+            Assert(!report.Contains(Path.GetFileName(diagDir)));
+            File.WriteAllText(Path.Combine(diagDir, "radio_player.log"), "Now playing: PrivateFixture (id=999, album=888)");
+            var emptyLog = new DiagnosticLog();
+            Assert(!emptyLog.BuildSafeReport(snapshot, "fixture", diagDir).Contains("PrivateFixture"));
+            File.WriteAllText(Path.Combine(diagDir, "radio_native.log"), new string('X', 65537) + "OversizedFixture");
+            Assert(!emptyLog.BuildSafeReport(snapshot, "fixture", diagDir).Contains("OversizedFixture"));
 
             // Ring buffer caps at 200 entries and log file stays <= 64 KiB
             for (int i = 0; i < 240; ++i) log.Write("spam", $"entry-{i} " + new string('x', 300));

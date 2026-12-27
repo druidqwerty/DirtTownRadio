@@ -211,7 +211,7 @@ internal sealed class RadioSettings
                     parsed.Normalize();
                     return parsed;
                 }
-                return new RadioSettings();
+                return new RadioSettings { AutoStart = LoadAutoStart(folder) };
             }
 
             // Legacy migration from volume.txt and autostart.txt
@@ -228,7 +228,8 @@ internal sealed class RadioSettings
             migrated.Normalize();
             return migrated;
         } catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException) {
-            return new RadioSettings();
+            // Do not undo a launcher opt-out on the next save after malformed JSON.
+            return new RadioSettings { AutoStart = LoadAutoStart(folder) };
         }
     }
 

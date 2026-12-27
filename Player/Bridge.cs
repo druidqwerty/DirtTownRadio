@@ -97,12 +97,16 @@ internal sealed class Bridge : IDisposable
     }
     internal static void Publish(MemoryMappedViewAccessor view,ref int serial,long now,Role role,Track? t)
     {
-        if(now<=0 || role!=Role.Host || t is not { Valid:true, Playing:true }) t=null;
-        view.Write(64,++serial); Thread.MemoryBarrier();
+        if(now<=0 || role!=Role.Host || t is not { Valid:true, Playing:true, AuthRequired:false }) t=null;
+        // The game owns the mapping and can outlive several remotes. Continue the
+        // shared sequence, even after a crash left an odd value. Never reuse the
+        // last completed generation when the new remote starts at serial zero.
+        serial = view.ReadInt32(64) & ~1;
+        view.Write(64,unchecked(++serial)); Thread.MemoryBarrier();
         view.Write(68,Magic); view.Write(72,now); view.Write(80,t?.Id ?? 0UL);
         view.Write(88,t?.Position ?? 0); view.Write(92,t?.Duration ?? 0);
         view.Write(96,now==0?0:t!=null?3:1); view.Write(100,(uint)role); view.Write(112,t?.Album ?? 0UL);
-        Thread.MemoryBarrier(); view.Write(64,++serial);
+        Thread.MemoryBarrier(); view.Write(64,unchecked(++serial));
     }
     public void Dispose()
     {

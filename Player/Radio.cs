@@ -37,7 +37,7 @@ internal sealed class Radio
     private int duckPercent = 15;
     private bool softFadeIn = true, muteWhenUnfocused, gameFocused = true;
     private bool sampling, authRequired, wasSeated, pendingFadeIn, silenceWarned, loggedOutdated, lastTrackPlaying;
-    private bool pendingLike;
+    private (ulong Id, ulong Album)? pendingLike;
     private ulong currentTrackId, currentTrackAlbum, lastOsdTrackId, lastOsdTrackAlbum;
     private (ulong Id, ulong Album, long Deadline)? pendingHistoryTrack;
     private Role role = Role.Waiting;
@@ -205,6 +205,8 @@ internal sealed class Radio
             if (player == next) {
                 mixer.Revoke();
                 station.Clear();
+                pendingLike = null;
+                currentTrackId = currentTrackAlbum = 0;
                 levelMismatchSince = 0;
                 AuthChecked = false;
                 nextRead = 0;
@@ -223,7 +225,7 @@ internal sealed class Radio
             log.Write("player", minimizedNoActivate ? "Opening Yandex Music (background)" : "Opening Yandex Music");
             await next.InitializeAsync();
         } catch (Exception ex) {
-            log.Write("error", $"Failed to initialize WebView2: {ex.GetType().Name}: {ex.Message}");
+            log.Write("error", $"Failed to initialize WebView2: {ex.GetType().Name}");
             if (player == next) Disconnect("Не удалось открыть Яндекс Музыку. Проверьте WebView2.");
         }
     }
@@ -233,13 +235,14 @@ internal sealed class Radio
     private void ResetStation()
     {
         station.Reset();
+        currentTrackId = currentTrackAlbum = 0;
         wasRelaying = false;
         guestTarget = default;
         reportedIssue = TuneIssue.None;
         TrackPositionMs = TrackDurationMs = navigationRetries = 0;
         nextRead = nextAttempt = nextNavigationRetry = 0;
         pendingHistoryTrack = null;
-        pendingLike = false;
+        pendingLike = null;
         HasHostProgram = false;
     }
 
@@ -269,7 +272,7 @@ internal sealed class Radio
         silenceWarned = false;
         inVehicleSilentSince = 0;
         loggedOutdated = false;
-        pendingLike = false;
+        pendingLike = null;
         pendingHistoryTrack = null;
         log.Write("radio", "Radio armed");
     }
@@ -317,7 +320,7 @@ internal sealed class Radio
         inVehicleSilentSince = 0;
         loggedOutdated = false;
         lastTrackPlaying = false;
-        pendingLike = false;
+        pendingLike = null;
         pendingHistoryTrack = null;
     }
 
@@ -350,7 +353,7 @@ internal sealed class Radio
     {
         ++serial;
         pendingHistoryTrack = null;
-        pendingLike = false;
+        pendingLike = null;
         nextAttempt = nextRead = 0;
         Silence();
         station.Clear();
@@ -387,10 +390,15 @@ internal sealed class Radio
         }
     }
 
+    internal static bool CanLike((ulong Id, ulong Album) requested, Track current) =>
+        Track.Ids(requested.Id, requested.Album) && !current.AuthRequired &&
+        requested == (current.Id, current.Album);
+
     public void Like()
     {
         if (!Enabled || !Ready || NeedsGuestConfirmation || AuthRequired || (IsGuest && !HasHostProgram)) return;
-        pendingLike = true;
+        if (!Track.Ids(currentTrackId, currentTrackAlbum) || !HasFreshFrame || (!IsHost && !IsGuest)) return;
+        pendingLike = (currentTrackId, currentTrackAlbum);
         log.Write("player", "Like toggle requested");
     }
 
@@ -414,7 +422,7 @@ internal sealed class Radio
         tuner.PrepareHostNavigation();
         pendingHistoryTrack = (entry.Id, entry.Album, Now + 15000);
         nextAttempt = 0;
-        log.Write("host", $"Replaying from history: {entry.Artist} — {entry.Title} (id={entry.Id}, album={entry.Album})");
+        log.Write("host", "Replaying from history");
         player.OpenTrack(entry.Id, entry.Album);
         string display = string.IsNullOrWhiteSpace(entry.Artist) ? entry.Title : $"{entry.Artist} — {entry.Title}";
         EmitOsd("Включаю из истории", string.IsNullOrWhiteSpace(display) ? "Яндекс Музыка" : display);
@@ -529,12 +537,14 @@ internal sealed class Radio
                 var desired = HasHostProgram ? (f.Song, f.Album) : default;
                 if (desired != guestTarget) {
                     guestTarget = desired;
+                    currentTrackId = currentTrackAlbum = 0;
                     ++serial;
                     Silence();
                     tuner.ResetTarget();
                     TrackPositionMs = TrackDurationMs = navigationRetries = 0;
                     reportedIssue = TuneIssue.None;
-                    pendingLike = silenceWarned = false;
+                    pendingLike = null;
+                    silenceWarned = false;
                     inVehicleSilentSince = nextNavigationRetry = 0;
                     // Coalesce fast host skips before navigating. Never let a late
                     // response for A take over when B or C is already on air.
@@ -602,7 +612,7 @@ internal sealed class Radio
                 _ = Sample(player, serial, player.Generation);
             }
         } catch (Exception ex) {
-            log.Write("error", $"Pulse exception: {ex.GetType().Name}: {ex.Message}");
+            log.Write("error", $"Pulse exception: {ex.GetType().Name}");
             Disconnect("Связь с радио потеряна. Подключитесь заново.");
         }
     }
@@ -725,7 +735,7 @@ internal sealed class Radio
                 station.Clear();
                 bridge.Write(now, role);
                 tuner.ResetTarget();
-                pendingLike = false;
+                pendingLike = null;
                 Status = "Войдите в Яндекс Музыку в окне плеера.";
                 return;
             }
@@ -782,7 +792,7 @@ internal sealed class Radio
                 if (t.Id != lastOsdTrackId || t.Album != lastOsdTrackAlbum) {
                     lastOsdTrackId = t.Id;
                     lastOsdTrackAlbum = t.Album;
-                    log.Write("track", $"Now playing: {DisplayTitle} (id={t.Id}, album={t.Album})");
+                    log.Write("track", "Playback started");
                     if (f.Seated) {
                         string sub = Artist.Length > 0 ? Artist : (IsHost ? "Хост • В эфире" : "Гость • В эфире");
                         EmitOsd(Title, sub);
@@ -866,15 +876,15 @@ internal sealed class Radio
             };
 
             // Process queued Like toggle without interrupting active playback.
-            if (pendingLike) {
-                pendingLike = false;
-                if (sameSong && t.Id != 0) {
+            if (pendingLike is { } requestedLike) {
+                pendingLike = null;
+                if (sameSong && CanLike(requestedLike, t)) {
                     bool wasLiked = t.Liked;
                     bool likedOk = await p.Act(Command.Like, t.Id, t.Album, 0);
                     if (!Same(p, run, epoch)) return;
                     if (likedOk) {
                         TrackLiked = !wasLiked;
-                        log.Write("player", TrackLiked ? $"Liked: {DisplayTitle}" : $"Unliked: {DisplayTitle}");
+                        log.Write("player", TrackLiked ? "Liked" : "Unliked");
                         EmitOsd(TrackLiked ? "♥ Нравится" : "Лайк снят", DisplayTitle);
                     }
                 }
@@ -890,7 +900,7 @@ internal sealed class Radio
                 if (actedOk) {
                     tuner.Sent(hcmd, now);
                     nextAttempt = now + (hcmd == Command.Select ? 1500 : 700);
-                    log.Write("host", $"History replay sent {hcmd} (id={historyId}, album={historyAlbum})");
+                    log.Write("host", $"History replay sent {hcmd}");
                 } else {
                     nextAttempt = now + 900;
                 }
@@ -906,7 +916,7 @@ internal sealed class Radio
             if (!StationControl.CanSend(d.Command, f, last, dispatchAt, Paused, guestConfirmed)) return;
             if (d.Command == Command.Open) {
                 tuner.Sent(d.Command, now);
-                log.Write("sync", $"Opening host track id={last.Song}, album={last.Album}");
+                log.Write("sync", "Opening host track");
                 p.OpenTrack(last);
                 return;
             }
@@ -938,7 +948,7 @@ internal sealed class Radio
             Status = "Плеер не ответил вовремя. Повторяю подключение…";
             log.Write("warn", "Player timeout, keeping station attached");
         } catch (Exception ex) {
-            log.Write("error", $"Sample exception: {ex.GetType().Name}: {ex.Message}");
+            log.Write("error", $"Sample exception: {ex.GetType().Name}");
             if (Enabled && player == p && serial == run && p.Generation == epoch)
                 Disconnect("Плеер не отвечает. Подключите радио заново.");
         } finally {
@@ -966,7 +976,7 @@ internal sealed class Radio
         } else if (Ready && !DesktopBar) {
             checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Warn, "Узкое (мобильное) окно плеера — расширьте окно Яндекс Музыки"));
         } else if (Ready) {
-            checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Ok, $"Готов • {DisplayTitle}"));
+            checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Ok, "Готов"));
         } else {
             checks.Add(new DiagCheck("Плеер Яндекс Музыки", DiagLevel.Warn, "Загружается или открыта не страница music.yandex.ru"));
         }
@@ -990,7 +1000,7 @@ internal sealed class Radio
             checks.Add(new DiagCheck(
                 "Адаптер WINMM.dll",
                 DiagLevel.Warn,
-                $"Устаревший адаптер (0x{AdapterVersion:X8}), рекомендуется обновить до v0.3.0"));
+                $"Устаревший адаптер (0x{AdapterVersion:X8}), установите адаптер из текущего выпуска"));
         } else {
             uint maj = (AdapterVersion >> 24) & 0xFFu;
             uint min = (AdapterVersion >> 16) & 0xFFu;
@@ -1049,7 +1059,7 @@ internal sealed class Radio
             : player == null ? "Нажмите «Открыть Яндекс Музыку» и войдите в аккаунт."
             : !Enabled ? "Подтвердите согласие и нажмите «Подключить радио»."
             : !HasFreshFrame ? "Запустите Dirt Town и убедитесь, что WINMM.dll установлен в папке игры."
-            : AdapterOutdated ? "Обновите WINMM.dll в папке игры до v0.3.0 для полного отображения слушателей и диагностики."
+            : AdapterOutdated ? "Для отображения слушателей и диагностики установите WINMM.dll из того же выпуска, что и пульт."
             : NeedsGuestConfirmation ? ConfirmationHint
             : SyncHealth == SyncState.Missing ? TuningHint(tuner.Issue)
             : Broadcasting && !InVehicle ? "Эфир продолжается для других машин. У вас звук выключен до посадки."

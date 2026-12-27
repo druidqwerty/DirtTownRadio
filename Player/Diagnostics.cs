@@ -125,8 +125,7 @@ internal sealed class DiagnosticLog
         sb.AppendLine($"ОС: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         sb.AppendLine($".NET: {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"WebView2: {GetWebView2Version()}");
-        if (!string.IsNullOrWhiteSpace(folder))
-            sb.AppendLine($"Папка данных: {LogSanitizer.Sanitize(folder)}");
+        // A custom data folder may itself identify the user. Never export it.
         sb.AppendLine();
 
         if (snapshot != null) {
@@ -163,9 +162,7 @@ internal sealed class DiagnosticLog
 
         sb.AppendLine("--- radio_player.log (последние 100 строк) ---");
         var playerLines = Recent(100);
-        if (playerLines.Count == 0 && !string.IsNullOrWhiteSpace(folder)) {
-            playerLines = ReadTailSafe(Path.Combine(folder, "radio_player.log"), 100);
-        }
+        // Never fall back to older player logs: they may include track identities.
         if (playerLines.Count == 0) {
             sb.AppendLine("(записей нет)");
         } else {
@@ -192,6 +189,9 @@ internal sealed class DiagnosticLog
         try {
             if (!File.Exists(path)) return Array.Empty<string>();
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // The adapter writes at most 64 KiB. Do not parse arbitrary oversized files
+            // or start halfway through a potentially sensitive field.
+            if (fs.Length > MaxFileBytes) return Array.Empty<string>();
             using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var ring = new Queue<string>(maxLines);
             string? line;

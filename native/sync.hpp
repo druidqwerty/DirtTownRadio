@@ -9,7 +9,7 @@
 namespace radio {
 using Tick = uint64_t;
 constexpr uint32_t Magic = 0x32525444; // DTR2, little endian
-constexpr uint32_t AdapterVersion = 0x00030000u; // v0.3.0
+constexpr uint32_t AdapterVersion = 0x00040000u; // v0.4.0, same v2 wire and lane layout
 constexpr uint64_t MaxMediaId = 999999999999ULL;
 constexpr uint32_t Enabled=1, Playing=2, Inside=4, Audience=8;
 constexpr uint32_t MaxLength=24*3600*1000;
@@ -143,7 +143,8 @@ struct Receiver {
         const bool samePlaying=hasClock && state.track==w.track && state.album==w.album &&
                                ((state.flags & Playing)!=0) && nextPlaying &&
                                fresh(now,arrival,HoldTtl);
-        if (samePlaying) {
+        // The measured end is terminal. Smoothing it backwards would keep a stale grant alive.
+        if (samePlaying && estPos < w.len) {
             const uint32_t prevPos=advance(state.pos,state.len,now-arrival);
             const int64_t diff=static_cast<int64_t>(estPos)-static_cast<int64_t>(prevPos);
             const uint64_t delta=static_cast<uint64_t>(diff<0 ? -diff : diff);
