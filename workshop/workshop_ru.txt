@@ -1,6 +1,6 @@
 title=Dirt Town Radio — Яндекс Музыка в кооперативе [Тест • Гайд / GitHub]
 visibility=public
-description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/818587e5e8c8644a09066f96d69e5f2dd7f8bd3a/docs/banner.png[/img][/url]
+description=[url=https://boosty.to/lrgpp][img]https://raw.githubusercontent.com/druidqwerty/DirtTownRadio/4fe87ba0cbce11062e7bf7bcaa8ccb88f9c0417f/docs/banner-ru.png[/img][/url]
 description=Бесплатно, исходники открыты. Код пишет нейросеть, а с меня — постановка задач, тесты и время. Если мод сделал игру лучше: [url=https://boosty.to/lrgpp]поддержать на Boosty[/url].
 description=
 description=[h1]Разные машины — одна песня[/h1]
