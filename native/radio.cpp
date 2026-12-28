@@ -40,7 +40,7 @@ bool supportedBuild(std::string& mismatchReason) {
     image = reinterpret_cast<Addr>(GetModuleHandleW(nullptr));
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
-    if (nt->FileHeader.TimeDateStamp != 0x6b2c327f || nt->OptionalHeader.SizeOfImage != 0x224f000) {
+    if (nt->FileHeader.TimeDateStamp != 0x6b306143 || nt->OptionalHeader.SizeOfImage != 0x20b0000) {
         mismatchReason = "unsupported build: PE ts=" + hex32(nt->FileHeader.TimeDateStamp) +
                          " size=" + hex32(nt->OptionalHeader.SizeOfImage);
         return false;
@@ -48,10 +48,10 @@ bool supportedBuild(std::string& mismatchReason) {
     auto same = [](Addr rva, const char* s, size_t n) {
         return std::memcmp(reinterpret_cast<void*>(image + rva), s, n) == 0;
     };
-    if (!same(0x182bd70, "\x41\x57\x41\x56\x41\x55\x41\x54\x55\x57\x56\x53\x48\x81\xec\xb8\x00\x00\x00", 19) ||
-        !same(0x95bb86, "\xe8\xe5\x01\xed\x00\x48\x8b\xbc\x24\x10\x0e\x00\x00", 13) ||
-        !same(0x950473, "\x48\x8d\x84\x24\x8f\xad\x01\x00", 8) ||
-        !same(0x95b86d, "\x48\x8b\x84\x24\xc8\x07\x00\x00", 8)) {
+    if (!same(0x17515b0, "\x41\x57\x41\x56\x41\x55\x41\x54\x55\x57\x56\x53\x48\x81\xec\xb8\x00\x00\x00\x0f\x11\xb4\x24\xa0\x00\x00\x00\x48\x8b\x1d\xf6\x46", 32) ||
+        !same(0x92560a, "\xe8\xa1\xbf\xe2\x00\x48\x8b\xac\x24\x50\x17\x00\x00", 13) ||
+        !same(0x9192cb, "\x48\x8d\x84\x24\xaf\xb7\x01\x00\x48\x8b\x8c\x24\x48\xf6\x03\x00", 16) ||
+        !same(0x92c063, "\x48\x8b\x8c\x24\x90\x18\x00\x00\xc5\xfa\x11\x94\x24\xb0\x06\x00", 16)) {
         mismatchReason = "unsupported build: code signature mismatch";
         return false;
     }
@@ -90,10 +90,10 @@ __declspec(noinline) void draw() {
     const auto caller=reinterpret_cast<Addr>(_ReturnAddress())-image;
     const auto rsp=reinterpret_cast<Addr>(_AddressOfReturnAddress())+sizeof(Addr);
     try {
-        if (caller==0x95bb8b) {
+        if (caller==0x92560f) {
             frame(true,readSeat(rsp));
             firstFrame.store(true,std::memory_order_release);
-        } else if (caller==0x92a123 || caller==0x9a7613 || caller==0x9bfdc5) {
+        } else if (caller==0x905a26 || caller==0x96826a || caller==0x984ec5) {
             frame(false,false);
             firstFrame.store(true,std::memory_order_release);
         }
@@ -135,7 +135,7 @@ DWORD WINAPI boot(void*) {
         logLine("MH_Initialize failed");
         return 0;
     }
-    if (MH_CreateHook(reinterpret_cast<void*>(image+0x182bd70),reinterpret_cast<void*>(&draw),
+    if (MH_CreateHook(reinterpret_cast<void*>(image+0x17515b0),reinterpret_cast<void*>(&draw),
                       reinterpret_cast<void**>(&render))!=MH_OK) {
         logLine("MH_CreateHook failed");
         return 0;

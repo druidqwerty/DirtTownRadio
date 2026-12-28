@@ -1,5 +1,5 @@
-DIRT TOWN RADIO | v0.4.0-preview.1 | GUIDE-ONLY / ГАЙД И ССЫЛКИ (GITHUB)
-Dirt Town 0.2.0 778e4f870e24 (Steam staging4) • Windows 10 2004+ or 11 x64
+DIRT TOWN RADIO | v0.4.0-preview.2 | GUIDE-ONLY / ГАЙД И ССЫЛКИ (GITHUB)
+Dirt Town 0.2.0 d92831bb5c11 (build 27700264, Steam staging5) • Windows 10 2004+ or 11 x64
 Microsoft .NET 8 Desktop Runtime x64 + Microsoft Edge WebView2 Runtime
 
 EN: Per Dirt Town Steam Workshop rules, .dll and .exe files are NOT hosted in the Workshop.
@@ -8,13 +8,13 @@ This Workshop package is guide-only and contains no binaries, scripts, or archiv
 Option 1 (check the Radio version first):
 Use the unified text installer DirtTownModInstaller.bat from GitHub Releases:
 https://github.com/druidqwerty/DirtTownModInstaller/releases/latest
-It automatically checks staging4, .NET 8 Desktop Runtime x64 and WebView2 Runtime,
+It automatically checks staging5, .NET 8 Desktop Runtime x64 and WebView2 Runtime,
 backs up existing files, installs WINMM.dll + DirtRadio.exe, and verifies SHA-256.
 
 Option 2 (manual):
 1. Back up your profile and close Dirt Town and the remote.
-2. Download v0.4.0-preview.1 from GitHub Releases:
-   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.1
+2. Download v0.4.0-preview.2 from GitHub Releases:
+   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.2
 3. Verify SHA-256 and copy WINMM.dll and DirtRadio.exe next to dirttown.exe
    (when updating, move your old Radio files to a backup folder first).
    Do NOT overwrite another loader or replace VERSION.dll / dxgi.dll.
@@ -31,8 +31,8 @@ Includes click-through OSD, Soft Fade-In, tray, session history, Diagnostics, ra
 
 The host can step out and keep the station going for seated guests. Guests confirm their
 subscription locally (revocable, not a licence check). Use К эфиру to rejoin the current track.
-Track names and IDs are not logged by the remote. Game startup verified, not signed-in
-playback or live two-PC co-op.
+Track names and IDs are not logged by the remote. Static staging5 checks and offline tests
+verified; live staging5 startup, signed-in playback and two-PC co-op not yet tested.
 
 Uninstall / Save-Guard: No save conversion or save writes. Close both programs, remove only
 the WINMM.dll and DirtRadio.exe copies you installed, and unsubscribe. Sign out on shared PCs.
@@ -45,13 +45,13 @@ RU: По правилам Steam Workshop игры Dirt Town файлы .dll и .
 Способ 1 (сверьте версию радио):
 Единый текстовый установщик DirtTownModInstaller.bat на GitHub Releases:
 https://github.com/druidqwerty/DirtTownModInstaller/releases/latest
-Он сам проверяет staging4, .NET 8 Desktop Runtime x64 и WebView2 Runtime,
+Он сам проверяет staging5, .NET 8 Desktop Runtime x64 и WebView2 Runtime,
 делает резервную копию, ставит пару WINMM.dll + DirtRadio.exe и сверяет SHA-256.
 
 Способ 2 (вручную):
 1. Сделайте резервную копию профиля и закройте Dirt Town и пульт.
-2. Скачайте выпуск v0.4.0-preview.1 с GitHub Releases:
-   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.1
+2. Скачайте выпуск v0.4.0-preview.2 с GitHub Releases:
+   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.2
 3. Сверьте SHA-256 и скопируйте WINMM.dll и DirtRadio.exe рядом с dirttown.exe
    (при обновлении перенесите старые файлы радио в резервную папку).
    Не заменяйте чужую DLL и не трогайте VERSION.dll / dxgi.dll.
@@ -68,8 +68,8 @@ Ctrl+→/← след./пред. у хоста, Ctrl+P пауза у хоста,
 
 Хост может выйти из машины, сохранив эфир для гостей в технике. Гость отмечает подписку
 локально и может снять отметку. Это не проверка лицензии. «К эфиру» возвращает к треку хоста.
-Пульт не пишет названия и ID песен в журнал. Проверен запуск с игрой, без реального
-воспроизведения, входа в аккаунт и поездки на двух ПК.
+Пульт не пишет названия и ID песен в журнал. Проверены бинарник staging5 и офлайн-тесты;
+живой запуск на staging5, вход, воспроизведение и поездка на двух ПК не проверялись.
 
 Удаление / Save-Guard: сохранения не меняются. Закройте пульт и игру, уберите только
 установленные вами WINMM.dll и DirtRadio.exe и отпишитесь. На чужом ПК выйдите из аккаунта.

@@ -450,11 +450,11 @@ bool steam_install() {
     // address with GetCurrentGameLanguage). Never detour these shared functions.
     // The supported game's five *named* imports have distinct adjacent slots.
     auto* image = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
-    auto** slots = reinterpret_cast<void**>(image + 0x220fe68);
-    auto* names = reinterpret_cast<const uint64_t*>(image + 0x220e7d0);
+    auto** slots = reinterpret_cast<void**>(image + 0x2070ea8);
+    auto* names = reinterpret_cast<const uint64_t*>(image + 0x206f7f0);
     for (size_t i = 0; i < _countof(hooks); ++i) {
         auto& h = hooks[i];
-        if (!names[i] || names[i] > 0x224f000 - 128 ||
+        if (!names[i] || names[i] > 0x20b0000 - 128 ||
             std::memcmp(image + names[i] + 2, h.name, std::strlen(h.name) + 1) != 0 ||
             !load(m, h.name, h.target) || slots[i] != h.target) return false;
         std::memcpy(h.original, &h.target, sizeof(h.target));

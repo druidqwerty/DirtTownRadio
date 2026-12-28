@@ -23,7 +23,7 @@ internal static class Program
                 int plus = info.IndexOf('+');
                 return plus > 0 ? info[..plus] : info;
             }
-            return typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.4.0-preview.1";
+            return typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.4.0-preview.2";
         }
     }
 

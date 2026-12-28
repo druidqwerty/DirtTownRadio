@@ -9,32 +9,32 @@ int checks=0;
 #define CHECK(c) do { if(!(c)) { std::printf("Failed line %d: %s\n",__LINE__,#c); std::exit(1); } ++checks; } while(false)
 template<typename T> void put(Addr p,size_t off,T n){std::memcpy(reinterpret_cast<void*>(p+off),&n,sizeof(n));}
 void seatTests() {
-    std::vector<char> buf(0x40000), image(0x224f000), av(0x2000), car(0x2000), spec(0x600);
-    Addr b=Addr(buf.data()),g=(b+0x1ad8f)&~Addr(31),base=Addr(image.data()),v=base+0x1e8e750;
+    std::vector<char> buf(0x40000), image(0x20b0000), av(0x2000), car(0x2000), spec(0x600);
+    Addr b=Addr(buf.data()),g=(b+0x1b7af)&~Addr(31),base=Addr(image.data()),v=base+0x1d1cb60;
     Addr w=Addr(av.data()),c=Addr(car.data()),s=Addr(spec.data()),m[]={c,0,w}; int owners[]={1,-1,1};
-    put(b,0x7c8,g); put(g,0x11870,Addr(m)); put(g,0x11878,Addr(3)); put(g,0x11b34,1); put(g,0x117a0,Addr(1));
-    put(g,0x11b38,Addr(owners)); put(g,0x11b40,Addr(3)); put(g,0x11b48,Addr(3)); put(g,0x11a88,2);
-    put(c,0,v);put(v,0x38,base+0x1b7ddb0);put(w,0,base+0x1e90f00);put(w,0x1200,-1);
-    if(!driveable(base,c)) std::printf("base=%llx v=%llx delta=%llx c=%llx ptr=%llx f=%llx expected=%llx stowed=%d\n",base,v,v-base,c,ptr(c,0),ptr(v,0x38),base+0x1b7ddb0,byteAt(c,0xa1));
-    if(!seated(base,b)) std::printf("G=%d active=%d tool=%d type=%d player=%d owner=%d slots=%llu/%llu array=%d count=%llu first=%llu\n",ptr(b,0x7c8)==g,number(g,0x11a84),number(g,0x11a88),driveable(base,c),number(g,0x11b34),number(ptr(g,0x11b38),0),ptr(g,0x11b40),ptr(g,0x11b48),ptr(ptr(g,0x11870),0)==c,ptr(g,0x11878),ptr(g,0x117a0));
+    put(b,0x1890,g); put(g,0x11820,Addr(m)); put(g,0x11828,Addr(3)); put(g,0x11b14,1); put(g,0x11750,Addr(1));
+    put(g,0x11b18,Addr(owners)); put(g,0x11b20,Addr(3)); put(g,0x11b28,Addr(3)); put(g,0x11a50,2);
+    put(c,0,v);put(v,0x38,base+0x1a38590);put(w,0,base+0x1d1f2d0);put(w,0x1204,-1);
+    if(!driveable(base,c)) std::printf("base=%llx v=%llx delta=%llx c=%llx ptr=%llx f=%llx expected=%llx stowed=%d\n",base,v,v-base,c,ptr(c,0),ptr(v,0x38),base+0x1a38590,byteAt(c,0xa1));
+    if(!seated(base,b)) std::printf("G=%d active=%d tool=%d type=%d player=%d owner=%d slots=%llu/%llu array=%d count=%llu first=%llu\n",ptr(b,0x1890)==g,number(g,0x11a4c),number(g,0x11a50),driveable(base,c),number(g,0x11b14),number(ptr(g,0x11b18),0),ptr(g,0x11b20),ptr(g,0x11b28),ptr(ptr(g,0x11820),0)==c,ptr(g,0x11828),ptr(g,0x11750));
     CHECK(seated(base,b)); owners[0]=2; CHECK(!seated(base,b)); owners[0]=1;
     put(c,0xa1,uint8_t(1));CHECK(!seated(base,b));put(c,0xa1,uint8_t(0));
-    for (int off : {0x685,0x688,0x676,0x677,0x694,0x1cd0}) {put(b,off,uint8_t(1));CHECK(!seated(base,b));put(b,off,uint8_t(0));}
-    put(g,0x11a88,1);CHECK(!seated(base,b));put(g,0x11a88,2);
-    put(g,0x11a84,2);CHECK(!seated(base,b)); owners[0]=2;
-    put(w,0x1200,0);put(w,0x1204,2);put(c,0x1d70,s);put(v,0x38,base+0x1b665e0);put(s,0x500,uint8_t(1));put(s,0x518,3);
-    CHECK(seated(base,b));put(s,0x518,2);CHECK(!seated(base,b));put(s,0x518,33);CHECK(!seated(base,b));
-    put(s,0x518,3);put(s,0x500,uint8_t(0));CHECK(!seated(base,b));put(s,0x500,uint8_t(1));
+    for (int off : {0xe10,0xe11,0xe1f,0xe22,0xe2e,0x26f0}) {put(b,off,uint8_t(1));CHECK(!seated(base,b));put(b,off,uint8_t(0));}
+    put(g,0x11a50,1);CHECK(!seated(base,b));put(g,0x11a50,2);
+    put(g,0x11a4c,2);CHECK(!seated(base,b)); owners[0]=2;
+    put(w,0x1204,0);put(w,0x1208,2);put(c,0x1d70,s);put(v,0x38,base+0x1a1cfe0);put(s,0x510,uint8_t(1));put(s,0x528,3);
+    CHECK(seated(base,b));put(s,0x528,2);CHECK(!seated(base,b));put(s,0x528,33);CHECK(!seated(base,b));
+    put(s,0x528,3);put(s,0x510,uint8_t(0));CHECK(!seated(base,b));put(s,0x510,uint8_t(1));
     // The other two passenger layouts have their own seat counts. The owner is
     // still a different driver, and no passenger slot may extend past the spec.
-    put(c,0x10a8,s);v=base+0x1e90280;put(c,0,v);put(v,0x38,base+0x1b7ddb0);
+    put(c,0x10a0,s);v=base+0x1d1e650;put(c,0,v);put(v,0x38,base+0x1a38590);
     put(s,0x3f0,3);CHECK(seated(base,b));put(s,0x3f0,2);CHECK(!seated(base,b));
-    v=base+0x1e91a20;put(c,0,v);put(v,0x38,base+0x1b7ddb0);
+    v=base+0x1d1fe00;put(c,0,v);put(v,0x38,base+0x1a38590);
     put(s,0x460,2);put(s,0x448,1);CHECK(seated(base,b));put(s,0x448,0);CHECK(!seated(base,b));
     put(s,0x460,UINT32_MAX);put(s,0x448,4);CHECK(!seated(base,b));put(s,0x460,2);
-    put(w,0x1204,-1);CHECK(!seated(base,b));put(w,0x1204,2);
-    put(w,0x1200,4);CHECK(!seated(base,b));put(g,0x11a84,-1);CHECK(!seated(base,b));
-    put(g,0x11a84,1);CHECK(!seated(base,b));put(g,0x11a84,0);put(g,0x11b34,8);CHECK(!seated(base,b));
+    put(w,0x1208,-1);CHECK(!seated(base,b));put(w,0x1208,2);
+    put(w,0x1204,4);CHECK(!seated(base,b));put(g,0x11a4c,-1);CHECK(!seated(base,b));
+    put(g,0x11a4c,1);CHECK(!seated(base,b));put(g,0x11a4c,0);put(g,0x11b14,8);CHECK(!seated(base,b));
 }
 void airTests() {
     Station st; Receiver guest; Wire ping,reply; Lane host{},f{};

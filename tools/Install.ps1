@@ -9,7 +9,7 @@ if (!$GameDir) {
 }
 $GameDir = (Resolve-Path -LiteralPath $GameDir.Trim('"')).Path
 $exe = Join-Path $GameDir 'dirttown.exe'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne 'D89A27086E3216095316DE691B247A2F03C538CCD04F6EC7AAA48A646BDB8876') { throw 'Unsupported game version. Requires Dirt Town 0.2.0 staging4 / 778e4f870e24.' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne 'E657244CD510D797DBB0F9DCE853051FDBB509ECB1F228BE1060A4D8A7B14DCC') { throw 'Unsupported game version. Requires Dirt Town 0.2.0 staging5 / d92831bb5c11.' }
 if ($env:SystemRoot -ine 'C:\Windows') {throw 'Unsupported Windows directory.'}
 $dllFrom = Join-Path $PSScriptRoot 'WINMM.dll'
 $dllTo = Join-Path $GameDir 'WINMM.dll'
