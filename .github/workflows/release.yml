@@ -35,16 +35,25 @@ jobs:
           dotnet publish Player/DirtRadio.csproj -c Release -o build/player -warnaserror
           dotnet run -c Release --project tests/PlayerChecks.csproj
           node --check Player/controls.js
+          # Runners without the Evergreen runtime can still build and run all non-browser tests.
+          $edge = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.name -like '*WebView2*' -and $_.pv -and $_.pv -ne '0.0.0.0' }
+          if ($edge) {
+            dotnet run --no-build -c Release --project tests/PlayerChecks.csproj -- --web-fixture
+            dotnet run --no-build -c Release --project tests/PlayerChecks.csproj -- --radio-fixture
+          } else { Write-Host 'WebView2 runtime not detected; skipping the two browser fixtures.' }
       - name: Package and verify every ZIP entry
         run: |
-          $tag=if ($env:GITHUB_REF_TYPE -eq 'tag') {$env:GITHUB_REF_NAME} else {'v0.4.0-preview.2'}
+          $tag=if ($env:GITHUB_REF_TYPE -eq 'tag') {$env:GITHUB_REF_NAME} else {'v0.5.0-preview.1'}
           ./tools/package.ps1 -Tag $tag
+          ./tests/InstallChecks.ps1 -ZipPath "dist/DirtTownRadio-$tag-win64.zip"
       - name: Attest package and both binaries
         if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
             dist/*.zip
+            dist/SHA256SUMS.txt
             build/Release/WINMM.dll
             build/player/DirtRadio.exe
       - uses: actions/upload-artifact@v4

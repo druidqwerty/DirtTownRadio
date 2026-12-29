@@ -23,7 +23,7 @@ internal static class Program
                 int plus = info.IndexOf('+');
                 return plus > 0 ? info[..plus] : info;
             }
-            return typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.4.0-preview.2";
+            return typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.5.0-preview.1";
         }
     }
 
@@ -66,7 +66,7 @@ internal sealed partial class ConsoleWindow : Form
     private readonly Label terms, autoLabel, autoConnectLabel, guestLabel, guestNote;
     private readonly Label mode, syncBadge, track, artist, state, level, quality;
     private readonly RadioButtonKey arm, mute, duck, like, prev, pause, next, resync, apply, library;
-    private readonly RadioButtonKey historyBtn, diagBtn, settingsBtn;
+    private readonly RadioButtonKey historyBtn, diagBtn, settingsBtn, bookmark;
     private readonly TrackBar slider;
     private bool saveFailed;
 
@@ -76,7 +76,7 @@ internal sealed partial class ConsoleWindow : Form
     private AutoConnectPhase autoPhase = AutoConnectPhase.Idle;
     private string? autoStatusOverride;
     private long saveAfter, nextGameCheck, nextAutoScan, autoStartedAt;
-    private readonly bool[] prevVkDown = new bool[256];
+    private readonly HotkeyReader hotkeyReader = new();
 
     protected override bool ShowWithoutActivation => launch.AutoStart && !shownOnce;
 
@@ -85,7 +85,7 @@ internal sealed partial class ConsoleWindow : Form
         this.launch = launch;
         folder = string.IsNullOrWhiteSpace(settingsFolder) ? DefaultFolder : settingsFolder;
         settings = RadioSettings.Load(folder);
-        radio = new Radio(launch.GamePid, settings);
+        radio = new Radio(launch.GamePid, settings, settingsFolder);
         radio.NotifyOsd += OnRadioOsd;
 
         if (launch.AutoStart && launch.GamePid > 0) {
@@ -152,6 +152,8 @@ internal sealed partial class ConsoleWindow : Form
         track = Caption("", 17f, Paper, bold: true, parent: face);
         artist = Caption("", 10f, Dim, parent: face);
         face.Controls.Add(timeline);
+        timeline.SeekRequested += radio.RequestSeek;
+        toolTip.SetToolTip(timeline, "Ведущий: нажмите на шкалу или используйте ← / → для перемотки на 10 секунд");
         state = Caption("", 9.5f, Paper, parent: face);
         state.AccessibleName = "Статус радио";
 
@@ -177,6 +179,9 @@ internal sealed partial class ConsoleWindow : Form
         });
         duck = AddDeckKey("Приглушить", () => { radio.ToggleDuck(); RefreshPanel(); });
         like = AddDeckKey("♥ Лайк", () => { radio.Like(); RefreshPanel(); });
+        bookmark = AddDeckKey("☆", () => { radio.ToggleBookmark(); RefreshPanel(); });
+        bookmark.AccessibleName = "Закладка на трек";
+        bookmark.Font = new Font("Segoe UI Symbol", 15f);
         prev = AddDeckKey("◄", radio.Previous, symbol: Symbol.Previous);
         prev.AccessibleName = "Предыдущий трек";
         pause = AddDeckKey("Пауза эфира", () => { radio.Toggle(); RefreshPanel(); }, symbol: Symbol.Pause);
@@ -319,6 +324,7 @@ internal sealed partial class ConsoleWindow : Form
                 lastGameHwnd = fg;
             }
         }
+        if (!focused && radio.GameFocused) overlay.Dismiss();
         radio.GameFocused = focused;
         return focused;
     }
@@ -427,27 +433,29 @@ internal sealed partial class ConsoleWindow : Form
             catch (InvalidOperationException) { }
             return;
         }
-        if (!settings.OsdEnabled) return;
+        if (!settings.OsdEnabled || !radio.GameFocused) return;
         IntPtr hwnd = ResolveGameWindowHandle();
-        if (!radio.GameFocused && hwnd == IntPtr.Zero) return;
-        if (hwnd != IntPtr.Zero && IsIconic(hwnd)) return;
+        if (hwnd == IntPtr.Zero || hwnd != GetForegroundWindow() || IsIconic(hwnd)) return;
         overlay.ShowNotification(ev, settings, hwnd, forceShow: false);
     }
 
     private void OpenSettings()
     {
         using var dialog = new SettingsDialog(settings, previewSettings => {
-            var sample = new OsdEvent(
-                radio.DisplayTitle,
-                "Предпросмотр уведомления поверх игры",
-                VolumePercent: radio.EffectiveVolume,
-                Muted: radio.Muted);
+            bool hasTrack = radio.TrackDurationMs > 0;
+            var sample = new OsdEvent(hasTrack ? radio.Title : "Дорога на север",
+                hasTrack ? radio.Artist : "Пример карточки в игре",
+                Progress: new AirTime(hasTrack ? radio.TrackPositionMs : 64000,
+                    hasTrack ? radio.TrackDurationMs : 182000, $"ПРЕДПРОСМОТР   ·   {radio.EffectiveVolume} %"));
             overlay.ShowNotification(sample, previewSettings, IntPtr.Zero, forceShow: true);
         });
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var result = dialog.ShowDialog(this);
+        overlay.Dismiss();
+        if (result != DialogResult.OK) return;
 
         var updated = dialog.Result;
         settings.OsdEnabled = updated.OsdEnabled;
+        settings.OsdHideTitles = updated.OsdHideTitles;
         settings.OsdCorner = updated.OsdCorner;
         settings.OsdDurationSec = updated.OsdDurationSec;
         settings.OsdOpacityPercent = updated.OsdOpacityPercent;
@@ -456,6 +464,8 @@ internal sealed partial class ConsoleWindow : Form
         settings.MuteWhenUnfocused = updated.MuteWhenUnfocused;
         settings.Hotkeys = new Dictionary<HotkeyAction, HotkeyBinding>(updated.Hotkeys);
 
+        hotkeyReader.Reset();
+        radio.SetHoldDuck(false);
         radio.ApplySettings(settings);
         UpdateHotkeyHint();
         SaveSettingsSafe();
@@ -604,7 +614,9 @@ internal sealed partial class ConsoleWindow : Form
 
         toolTip.SetToolTip(slider, $"Громкость в игре: {Binding(HotkeyAction.VolumeUp)} / {Binding(HotkeyAction.VolumeDown)}");
         Hint(mute, "Выключить или вернуть звук", HotkeyAction.Mute);
-        Hint(duck, "Временно приглушить или вернуть обычную громкость", HotkeyAction.Duck);
+        Hint(duck, $"Рация: держите {Binding(HotkeyAction.HoldDuck)}. Переключить приглушение:", HotkeyAction.Duck);
+        Hint(bookmark, "Закладка до закрытия пульта • не ставит лайк", HotkeyAction.Bookmark);
+        Hint(historyBtn, "История и закладки. Карточка в игре:", HotkeyAction.NowPlaying);
         Hint(like, "Добавить трек в любимые или убрать из любимых", HotkeyAction.Like);
         Hint(prev, "Предыдущий трек", HotkeyAction.Previous);
         Hint(pause, "Приостановить или продолжить эфир", HotkeyAction.Pause);
@@ -653,8 +665,13 @@ internal sealed partial class ConsoleWindow : Form
         pause.IconShape = radio.Paused ? Symbol.Play : Symbol.Pause;
         mute.Text = radio.Muted ? "Вернуть звук" : "Без звука";
         mute.ForeColor = radio.Muted ? Accent : Paper;
-        duck.Text = radio.Ducked ? $"Тише: {radio.EffectiveVolume} %" : "Приглушить";
-        duck.ForeColor = radio.Ducked ? Accent : Paper;
+        duck.Text = radio.HoldingDuck ? $"Рация: {radio.EffectiveVolume} %" : radio.Ducked ? $"Тише: {radio.EffectiveVolume} %" : "Приглушить";
+        duck.ForeColor = radio.Attenuated ? Accent : Paper;
+        bookmark.Enabled = radio.CanBookmark;
+        bool saved = radio.Bookmarked;
+        bookmark.Text = saved ? "★" : "☆";
+        bookmark.ForeColor = saved ? Accent : Paper;
+        bookmark.AccessibleDescription = saved ? "Убрать из закладок" : "В закладки до закрытия пульта";
         like.Text = radio.TrackLiked ? "♥ В любимых" : "♥ Лайк";
         like.ForeColor = radio.TrackLiked ? HeartRed : Paper;
         UpdateVolumeLabel();
@@ -673,7 +690,7 @@ internal sealed partial class ConsoleWindow : Form
             : radio.IsGuest ? "Песни выбирает ведущий" : "Яндекс Музыка";
         // Never substitute connection prompts, timing or quality messages for the live status.
         state.Text = radio.Status;
-        timeline.SetTime(radio.TrackPositionMs, radio.TrackDurationMs);
+        timeline.SetTime(radio.TrackPositionMs, radio.TrackDurationMs, radio.SeekTarget);
         ArrangePanel();
     }
 
@@ -727,32 +744,9 @@ internal sealed partial class ConsoleWindow : Form
 
     private void Hotkeys(bool gameFocused)
     {
-        if (!radio.Enabled || !gameFocused) {
-            Array.Clear(prevVkDown);
-            return;
-        }
-
-        bool ctrlDown = (GetAsyncKeyState(0x11) & 0x8000) != 0;
-        bool altDown = (GetAsyncKeyState(0x12) & 0x8000) != 0;
-        bool shiftDown = (GetAsyncKeyState(0x10) & 0x8000) != 0;
-
-        HotkeyAction? triggered = null;
-        foreach (var kv in settings.Hotkeys) {
-            var bind = kv.Value;
-            if (bind.IsEmpty || bind.VirtualKey is <= 0 or >= 256 || !bind.IsSafeForGame()) continue;
-            bool vkDown = (GetAsyncKeyState(bind.VirtualKey) & 0x8000) != 0;
-            bool rising = vkDown && !prevVkDown[bind.VirtualKey];
-            if (rising && ctrlDown == bind.Ctrl && altDown == bind.Alt && shiftDown == bind.Shift) {
-                triggered = kv.Key;
-            }
-        }
-
-        foreach (var kv in settings.Hotkeys) {
-            int vk = kv.Value.VirtualKey;
-            if (vk is > 0 and < 256) {
-                prevVkDown[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
-            }
-        }
+        var (triggered, held) = hotkeyReader.Poll(radio.Enabled && gameFocused, settings.Hotkeys,
+            static key => (GetAsyncKeyState(key) & 0x8000) != 0);
+        radio.SetHoldDuck(held);
 
         if (triggered is not { } action) return;
         switch (action) {
@@ -769,6 +763,12 @@ internal sealed partial class ConsoleWindow : Form
                 break;
             case HotkeyAction.Duck:
                 radio.ToggleDuck();
+                break;
+            case HotkeyAction.NowPlaying:
+                radio.ShowNowPlaying();
+                break;
+            case HotkeyAction.Bookmark:
+                radio.ToggleBookmark();
                 break;
             case HotkeyAction.Next:
                 radio.Next();

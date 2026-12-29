@@ -109,7 +109,7 @@ DWORD WINAPI boot(void*) {
         logLine(mismatchReason.c_str());
         return 0;
     }
-    logLine("WINMM v0.4.0 boot");
+    logLine("WINMM v0.5.0-preview.1 boot");
     HMODULE self=nullptr;
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
         reinterpret_cast<LPCWSTR>(&boot),&self)) {

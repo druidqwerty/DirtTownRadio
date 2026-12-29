@@ -31,7 +31,7 @@ internal readonly record struct LaunchOptions(bool AutoStart, int GamePid)
 
 internal enum OsdCorner { TopRight, TopLeft, BottomRight, BottomLeft }
 
-internal enum HotkeyAction { VolumeUp, VolumeDown, Mute, Duck, Next, Previous, Pause, Like, Resync }
+internal enum HotkeyAction { VolumeUp, VolumeDown, Mute, Duck, Next, Previous, Pause, Like, Resync, HoldDuck, NowPlaying, Bookmark }
 
 internal readonly record struct HotkeyBinding(bool Ctrl, bool Alt, bool Shift, int VirtualKey)
 {
@@ -125,6 +125,7 @@ internal sealed class RadioSettings
     // A local acknowledgement only. Never a credential, a licence check or playback permission.
     public bool GuestSubscriptionConfirmed { get; set; }
     public bool OsdEnabled { get; set; } = true;
+    public bool OsdHideTitles { get; set; } = false;
     public OsdCorner OsdCorner { get; set; } = OsdCorner.TopRight;
     public double OsdDurationSec { get; set; } = 3.5;
     public int OsdOpacityPercent { get; set; } = 88;
@@ -146,6 +147,9 @@ internal sealed class RadioSettings
         [HotkeyAction.Pause] = new(true, false, false, 'P'),
         [HotkeyAction.Like] = new(true, false, true, 'L'),
         [HotkeyAction.Resync] = new(true, false, true, 'R'),
+        [HotkeyAction.HoldDuck] = new(true, false, true, 0x20),
+        [HotkeyAction.NowPlaying] = new(true, false, true, 'I'),
+        [HotkeyAction.Bookmark] = new(true, false, true, 'B'),
     };
 
     public RadioSettings Clone()
@@ -158,6 +162,7 @@ internal sealed class RadioSettings
             AutoConnect = AutoConnect,
             GuestSubscriptionConfirmed = GuestSubscriptionConfirmed,
             OsdEnabled = OsdEnabled,
+            OsdHideTitles = OsdHideTitles,
             OsdCorner = OsdCorner,
             OsdDurationSec = OsdDurationSec,
             OsdOpacityPercent = OsdOpacityPercent,
@@ -177,7 +182,8 @@ internal sealed class RadioSettings
     public HotkeyBinding GetHotkey(HotkeyAction action)
     {
         if (Hotkeys != null && Hotkeys.TryGetValue(action, out var binding)) return binding;
-        return DefaultHotkeys().TryGetValue(action, out var def) ? def : default;
+        // A missing action must not take a shortcut already assigned by the user.
+        return DefaultHotkeys().TryGetValue(action, out var def) && Hotkeys?.ContainsValue(def) != true ? def : default;
     }
 
     private void Normalize()
@@ -192,7 +198,7 @@ internal sealed class RadioSettings
         Hotkeys ??= new Dictionary<HotkeyAction, HotkeyBinding>();
         foreach (var (action, def) in defaults) {
             if (!Hotkeys.TryGetValue(action, out var current)) {
-                Hotkeys[action] = def;
+                Hotkeys[action] = Hotkeys.ContainsValue(def) ? default : def;
             } else if (current.VirtualKey is < 0 or > 0xFE) {
                 Hotkeys[action] = default;
             }

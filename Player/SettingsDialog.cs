@@ -22,6 +22,9 @@ internal sealed class SettingsDialog : Form
         HotkeyAction.VolumeDown,
         HotkeyAction.Mute,
         HotkeyAction.Duck,
+        HotkeyAction.HoldDuck,
+        HotkeyAction.NowPlaying,
+        HotkeyAction.Bookmark,
         HotkeyAction.Next,
         HotkeyAction.Previous,
         HotkeyAction.Pause,
@@ -29,17 +32,9 @@ internal sealed class SettingsDialog : Form
         HotkeyAction.Resync
     ];
 
-    private static readonly OsdCorner[] CornerOrder = [
-        OsdCorner.TopRight,
-        OsdCorner.TopLeft,
-        OsdCorner.BottomRight,
-        OsdCorner.BottomLeft
-    ];
-
     private readonly RadioSettings working;
     private readonly Action<RadioSettings>? onPreviewOsd;
-    private readonly CheckBox osdEnabled, softFadeCheck, unfocusMuteCheck;
-    private readonly ComboBox cornerBox;
+    private readonly CheckBox osdEnabled, osdHideTitles, softFadeCheck, unfocusMuteCheck;
     private readonly NumericUpDown durationNum, duckNum;
     private readonly TrackBar opacityTrack;
     private readonly Label opacityValue, captureStatus;
@@ -91,18 +86,27 @@ internal sealed class SettingsDialog : Form
         }, accent: false);
 
         AddLabel(osdPanel, "Угол экрана:", 14, 70, 118, 24, 9f, Dim);
-        cornerBox = new ComboBox {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = SurfaceAlt,
-            ForeColor = Paper,
-            Bounds = new Rectangle(136, 68, 172, 26),
-            AccessibleName = "Угол уведомлений OSD"
+        var corners = new[] {
+            (OsdCorner.TopLeft, "↖", "Левый верхний"), (OsdCorner.TopRight, "↗", "Правый верхний"),
+            (OsdCorner.BottomLeft, "↙", "Левый нижний"), (OsdCorner.BottomRight, "↘", "Правый нижний")
         };
-        cornerBox.Items.AddRange(["Правый верхний", "Левый верхний", "Правый нижний", "Левый нижний"]);
-        int cornerIndex = Array.IndexOf(CornerOrder, working.OsdCorner);
-        cornerBox.SelectedIndex = cornerIndex >= 0 ? cornerIndex : 0;
-        osdPanel.Controls.Add(cornerBox);
+        int x = 136;
+        foreach (var (corner, arrow, name) in corners) {
+            var choice = new RadioButton {
+                Text = arrow, AccessibleName = name + " угол уведомлений", Appearance = Appearance.Button,
+                Font = new Font("Segoe UI Symbol", 12f), FlatStyle = FlatStyle.Flat, BackColor = SurfaceAlt,
+                Cursor = Cursors.Hand, Bounds = new Rectangle(x, 67, 40, 30), TextAlign = ContentAlignment.MiddleCenter,
+                Checked = working.OsdCorner == corner, ForeColor = working.OsdCorner == corner ? Coal : Paper
+            };
+            choice.FlatAppearance.BorderSize = 0;
+            choice.FlatAppearance.CheckedBackColor = Accent;
+            choice.CheckedChanged += (_, _) => {
+                choice.ForeColor = choice.Checked ? Coal : Paper;
+                if (choice.Checked) working.OsdCorner = corner;
+            };
+            osdPanel.Controls.Add(choice);
+            x += 44;
+        }
 
         AddLabel(osdPanel, "Длительность (с):", 318, 70, 126, 24, 9f, Dim);
         durationNum = new NumericUpDown {
@@ -137,7 +141,16 @@ internal sealed class SettingsDialog : Form
         opacityValue = AddLabel(osdPanel, opacityTrack.Value + " %", 448, 106, 62, 24, 9.5f, Accent, true, ContentAlignment.MiddleRight);
         opacityTrack.ValueChanged += (_, _) => opacityValue.Text = opacityTrack.Value + " %";
 
-        AddLabel(osdPanel, "Карточка отображается поверх окна игры и не перехватывает клики.", 14, 140, 496, 20, 8.5f, Dim);
+        osdHideTitles = new CheckBox {
+            Text = "Скрывать трек и исполнителя",
+            AccessibleDescription = "Только в уведомлениях поверх игры",
+            Checked = working.OsdHideTitles,
+            Bounds = new Rectangle(14, 136, 496, 24),
+            ForeColor = Paper,
+            BackColor = PanelInk,
+            UseMnemonic = false
+        };
+        osdPanel.Controls.Add(osdHideTitles);
 
         // Section 2: Audio
         var audioPanel = new Panel { BackColor = PanelInk, Bounds = new Rectangle(18, 226, 524, 112) };
@@ -234,6 +247,26 @@ internal sealed class SettingsDialog : Form
         hotkeyList.Invalidate();
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        FitWorkingArea();
+        base.OnShown(e);
+    }
+
+    private void FitWorkingArea()
+    {
+        // At 125–200% the fixed height can strand Save below the taskbar on a laptop.
+        var work = Screen.FromControl(this).WorkingArea;
+        int target = saveBtn.Bottom - AutoScrollPosition.Y + (int)Math.Ceiling(14 * DeviceDpi / 96d) + (Height - ClientSize.Height);
+        if (target <= work.Height && !AutoScroll) return;
+        AutoScroll = true;
+        AutoScrollMargin = new Size(0, 8);
+        int desiredWidth = (int)Math.Ceiling(560 * DeviceDpi / 96d) + SystemInformation.VerticalScrollBarWidth + (Width - ClientSize.Width);
+        Size = new Size(Math.Min(desiredWidth, work.Width), Math.Min(target, work.Height));
+        Location = new Point(Math.Clamp(Left, work.Left, Math.Max(work.Left, work.Right - Width)),
+            Math.Clamp(Top, work.Top, Math.Max(work.Top, work.Bottom - Height)));
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -244,6 +277,7 @@ internal sealed class SettingsDialog : Form
     {
         base.OnDpiChanged(e);
         UpdateListScale();
+        if (Visible) BeginInvoke(new Action(() => { if (!IsDisposed) FitWorkingArea(); }));
     }
 
     internal static string ActionLabel(HotkeyAction action) => action switch {
@@ -251,6 +285,9 @@ internal sealed class SettingsDialog : Form
         HotkeyAction.VolumeDown => "Громкость −",
         HotkeyAction.Mute => "Без звука",
         HotkeyAction.Duck => "Приглушить",
+        HotkeyAction.HoldDuck => "Рация — приглушить при удержании",
+        HotkeyAction.NowPlaying => "Что играет (карточка в игре)",
+        HotkeyAction.Bookmark => "Закладка на трек",
         HotkeyAction.Next => "Следующий трек (хост)",
         HotkeyAction.Previous => "Предыдущий трек (хост)",
         HotkeyAction.Pause => "Пауза эфира (хост)",
@@ -262,8 +299,7 @@ internal sealed class SettingsDialog : Form
     private void SyncToWorking()
     {
         working.OsdEnabled = osdEnabled.Checked;
-        int idx = Math.Clamp(cornerBox.SelectedIndex, 0, CornerOrder.Length - 1);
-        working.OsdCorner = CornerOrder[idx];
+        working.OsdHideTitles = osdHideTitles.Checked;
         working.OsdDurationSec = Math.Clamp((double)durationNum.Value, 1.5, 8.0);
         working.OsdOpacityPercent = Math.Clamp(opacityTrack.Value, 30, 100);
         working.DuckPercent = Math.Clamp((int)duckNum.Value, 5, 50);

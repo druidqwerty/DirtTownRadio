@@ -228,6 +228,18 @@ internal sealed class Yandex : Form
         var op=action.ToString().ToLowerInvariant();
         return await Control(FormattableString.Invariant($"control('{op}',{id},{album},{Math.Clamp(value,0,86400000)})"))=="true";
     }
+    public async Task<bool> SeekHost(DialSeek seek)
+    {
+        var t = seek.Track;
+        if (!t.IsLeader || !Track.Ids(t.Id, t.Album) || t.Duration is < 1000 or > 86400000 ||
+            seek.Position < 0 || seek.Position >= t.Duration) return false;
+        long age = Environment.TickCount64 - seek.RequestedAt;
+        if (age is < 0 or >= DriveDial.LifetimeMs) return false;
+        // ExecuteScriptAsync can outlive WaitAsync. Expire the script in the renderer too.
+        long issued = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        int ttl = Math.Min(250, DriveDial.LifetimeMs - (int)age);
+        return await Control(FormattableString.Invariant($"control('seek',{t.Id},{t.Album},{seek.Position},{t.Duration},{issued},{ttl})")) == "true";
+    }
     public async Task<bool> QualityStage(string action)
     {
         if(action is not ("open" or "choose" or "check" or "close")) return false;

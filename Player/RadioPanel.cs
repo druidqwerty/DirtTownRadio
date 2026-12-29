@@ -115,18 +115,19 @@ internal sealed partial class ConsoleWindow
 
             if (on && radio.IsHost) {
                 HideRow(resync);
-                Put(prev, 18, y, 66, 40);
-                Put(pause, 92, y, 200, 40);
-                Put(next, 300, y, 66, 40);
+                Put(prev, 18, y, 56, 40);
+                Put(pause, 82, y, 164, 40);
+                Put(next, 254, y, 56, 40);
             } else {
                 HideRow(prev, pause, next);
-                if (on && radio.IsGuest) Put(resync, 18, y, 348, 40);
+                if (on && radio.IsGuest) Put(resync, 18, y, 292, 40);
                 else HideRow(resync);
             }
             if (on && (radio.IsGuest || radio.IsHost)) {
+                Put(bookmark, 318, y, 48, 40);
                 Put(like, 374, y, 136, 40);
                 y += 50;
-            } else HideRow(like);
+            } else HideRow(bookmark, like);
 
             if (!on) {
                 Put(library, 18, y, 276, 40);
@@ -278,9 +279,13 @@ internal sealed partial class ConsoleWindow
         }
     }
 
-    private sealed class TrackTimeScale : Control
+    internal sealed class TrackTimeScale : Control
     {
         private int position, duration;
+        private int? preview;
+        private DialTarget? source, dragging;
+        private int Inset => (int)Math.Round((duration >= 3600000 ? 78 : 49) * Height / 24d);
+        public event Action<DialTarget, int>? SeekRequested;
 
         public TrackTimeScale()
         {
@@ -290,33 +295,101 @@ internal sealed partial class ConsoleWindow
             Font = new Font("Consolas", 10, FontStyle.Bold);
         }
 
-        private static string Clock(int ms) => $"{ms / 60000}:{ms / 1000 % 60:00}";
-        private string Elapsed => duration > 0 ? Clock(position) : "–:––";
-        private string Total => duration > 0 ? Clock(duration) : "–:––";
+        private string Elapsed => duration > 0 ? DriveDial.Clock(preview ?? position) : "–:––";
+        private string Total => duration > 0 ? DriveDial.Clock(duration) : "–:––";
 
-        public void SetTime(int ms, int length)
+        public void SetTime(int ms, int length, DialTarget? target)
         {
             length = Math.Max(0, length);
             ms = Math.Clamp(ms, 0, length);
-            if (duration == length && position == ms) return;
-            bool tick = duration != length || position / 1000 != ms / 1000;
+            if (target is not { IsLeader: true } t || t.Duration != length || length < 1000) target = null;
+            bool changed = source != target;
+            if (changed) {
+                CancelDrag();
+                source = target;
+                TabStop = target.HasValue;
+                AccessibleRole = TabStop ? AccessibleRole.Slider : AccessibleRole.ProgressBar;
+                AccessibleDescription = TabStop ? "Перемотка эфира: ← и → по 10 секунд, Home — в начало" : "Позиция воспроизведения";
+                Cursor = Cursors.Default;
+            }
+            if (!changed && duration == length && position == ms) return;
+            bool tick = changed || duration != length || position / 1000 != ms / 1000;
             bool moved = length > 0 && (long)position * Width / length != (long)ms * Width / length;
             position = ms;
             duration = length;
-            if (tick) AccessibleName = $"Позиция трека: {Elapsed} из {Total}";
+            if (tick) AccessibleName = $"Позиция трека: {DriveDial.Clock(position)} из {Total}";
             if (tick || moved) Invalidate();
+        }
+
+        private int? Hit(Point point) => source.HasValue && ClientRectangle.Contains(point)
+            ? DriveDial.PositionAt(point.X, Width, Inset, duration) : null;
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || Hit(e.Location) is not { } value) return;
+            dragging = source;
+            preview = value;
+            Capture = true;
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            var value = Hit(e.Location);
+            Cursor = value.HasValue ? Cursors.Hand : Cursors.Default;
+            if (dragging.HasValue && value != preview) { preview = value; Invalidate(); }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && dragging is { } drawn) {
+                var at = Hit(e.Location);
+                CancelDrag();
+                if (at is int ms && drawn == source) SeekRequested?.Invoke(drawn, ms);
+            }
+            base.OnMouseUp(e);
+        }
+
+        private void CancelDrag()
+        {
+            if (dragging == null) return;
+            dragging = null;
+            preview = null;
+            Capture = false;
+            Invalidate();
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture) CancelDrag();
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (dragging.HasValue && keyData == Keys.Escape) { CancelDrag(); return true; }
+            if (source is not { } drawn || keyData is not (Keys.Left or Keys.Right or Keys.Home))
+                return base.ProcessCmdKey(ref msg, keyData);
+            if (!dragging.HasValue && (msg.LParam.ToInt64() & (1L << 30)) == 0) {
+                int at = keyData == Keys.Home ? 0 : position + (keyData == Keys.Left ? -10000 : 10000);
+                SeekRequested?.Invoke(drawn, Math.Clamp(at, 0, DriveDial.LastPosition(duration)));
+            }
+            return true;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             float u = Height / 24f;
-            int pad = (int)Math.Round((Total.Length > 5 ? 70 : 49) * u);
+            int pad = Inset;
             int span = Width - 2 * pad;
             if (span < 1) return;
-            TextRenderer.DrawText(g, Elapsed, Font, ClientRectangle, duration > 0 ? Accent : Dim, Line);
+            if (Focused && ShowFocusCues && TabStop) ControlPaint.DrawFocusRectangle(g, ClientRectangle, Paper, PanelInk);
+            TextRenderer.DrawText(g, Elapsed, Font, ClientRectangle, preview.HasValue ? Paper : duration > 0 ? Accent : Dim, Line);
             TextRenderer.DrawText(g, Total, Font, ClientRectangle, Dim, Line | TextFormatFlags.Right);
-            float progress = duration == 0 ? 0 : position / (float)duration;
+            float progress = duration == 0 ? 0 : (preview ?? position) / (float)duration;
             int cursor = pad + (int)Math.Round(span * progress);
             using var gold = new SolidBrush(Accent);
             using var steel = new SolidBrush(Color.FromArgb(81, 90, 102));
@@ -330,6 +403,10 @@ internal sealed partial class ConsoleWindow
             if (duration <= 0) return;
             g.FillRectangle(gold, pad, baseY, cursor - pad, stroke);
             g.FillRectangle(gold, cursor - stroke, 3 * u, 2 * stroke, 18 * u);
+            if (source.HasValue) {
+                using var knob = new SolidBrush(preview.HasValue ? Paper : Accent);
+                g.FillEllipse(knob, cursor - 4 * u, baseY - 4 * u, 8 * u, 8 * u);
+            }
         }
     }
 

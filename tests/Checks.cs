@@ -30,7 +30,7 @@ internal static partial class Checks
         ++total;
     }
 
-    private static void Realize(Control c)
+    internal static void Realize(Control c)
     {
         _ = c.Handle;
         foreach (Control child in c.Controls) Realize(child);
@@ -56,8 +56,8 @@ internal static partial class Checks
     {
         bool headless = args.Length == 1 && args[0] == "--headless";
         if (!headless) ApplicationConfiguration.Initialize();
-        if (args.Length == 1 && args[0] == "--web-fixture") {
-            WebFixture.Run();
+        if (args.Length is 1 or 2 && args[0] is "--web-fixture" or "--radio-fixture") {
+            WebFixture.Run(args[0] == "--radio-fixture", args.Length == 2 ? args[1] : null);
             return;
         }
 
@@ -71,6 +71,14 @@ internal static partial class Checks
         TestLaunchOptionsAndSettings();
         TestDiagnosticsAndSanitizer();
         TestOverlayPosition();
+        TestDriveControls();
+        static void Check(bool result, string reason)
+        {
+            if (!result) throw new Exception(reason);
+            ++total;
+        }
+        HotkeyChecks.Run(Check, headless);
+        BookmarkChecks.Run(Check, headless);
         if (!headless) TestUiAndDialogs(args.Length == 1 ? args[0] : null);
 
         Console.WriteLine("PASS: " + total + " player checks, no media");
@@ -619,16 +627,16 @@ internal static partial class Checks
         Assert(diag.Checks.Count == 6 && !string.IsNullOrWhiteSpace(diag.Summary) && !string.IsNullOrWhiteSpace(diag.Hint));
         Assert(radio.History != null && radio.Log != null);
 
-        // AdapterVersion 0x00030000u formats as v0.3.0 (not v3.0.0) in GetDiagnostics()
+        // Require the matching adapter for this release; the v2 transport format remains unchanged.
         typeof(Radio).GetProperty(nameof(Radio.HasFreshFrame))!.SetValue(radio, true);
         typeof(Radio).GetProperty(nameof(Radio.AdapterVersion))!.SetValue(radio, 0x00030000u);
-        Assert(!radio.AdapterOutdated);
-        var diagV030 = radio.GetDiagnostics();
-        var adapterCheck = diagV030.Checks.Single(c => c.Name == "Адаптер WINMM.dll");
-        Assert(adapterCheck.Level == DiagLevel.Ok);
-        Assert(adapterCheck.Detail.Contains("v0.3.0") && !adapterCheck.Detail.Contains("v3.0.0"));
+        Assert(radio.AdapterOutdated);
         typeof(Radio).GetProperty(nameof(Radio.AdapterVersion))!.SetValue(radio, 0x00040000u);
-        Assert(!radio.AdapterOutdated && radio.GetDiagnostics().Checks.Single(c => c.Name == "Адаптер WINMM.dll").Detail.Contains("v0.4.0"));
+        Assert(radio.AdapterOutdated);
+        typeof(Radio).GetProperty(nameof(Radio.AdapterVersion))!.SetValue(radio, 0x00050000u);
+        var adapterCheck = radio.GetDiagnostics().Checks.Single(c => c.Name == "Адаптер WINMM.dll");
+        Assert(!radio.AdapterOutdated && adapterCheck.Level == DiagLevel.Ok);
+        Assert(adapterCheck.Detail.Contains("v0.5.0") && !adapterCheck.Detail.Contains("v5.0.0"));
         typeof(Radio).GetProperty(nameof(Radio.AdapterVersion))!.SetValue(radio, 0x00020000u);
         Assert(radio.AdapterOutdated);
         Assert(radio.GetDiagnostics().Checks.Single(c => c.Name == "Адаптер WINMM.dll").Level == DiagLevel.Warn);
@@ -688,7 +696,7 @@ internal static partial class Checks
             var def = RadioSettings.Load(settingsDir);
             Assert(def.Volume == 35 && def.AutoStart && !def.AutoConnect && def.OsdEnabled && def.OsdCorner == OsdCorner.TopRight);
             Assert(Math.Abs(def.OsdDurationSec - 3.5) < 0.001 && def.OsdOpacityPercent == 88 && def.DuckPercent == 15);
-            Assert(def.SoftFadeIn && !def.MuteWhenUnfocused && def.Hotkeys.Count == 9);
+            Assert(def.SoftFadeIn && !def.MuteWhenUnfocused && def.Hotkeys.Count == Enum.GetValues<HotkeyAction>().Length);
             Assert(!RadioSettings.HasLibraryProfile(settingsDir));
 
             // Legacy migration from volume.txt and autostart.txt
@@ -752,12 +760,12 @@ internal static partial class Checks
                 """{"Volume":999,"OsdDurationSec":99,"OsdOpacityPercent":5,"DuckPercent":1,"Hotkeys":{}}""");
             var clamped = RadioSettings.Load(settingsDir);
             Assert(clamped.Volume == 100 && Math.Abs(clamped.OsdDurationSec - 8.0) < 0.001);
-            Assert(clamped.OsdOpacityPercent == 30 && clamped.DuckPercent == 5 && clamped.Hotkeys.Count == 9);
+            Assert(clamped.OsdOpacityPercent == 30 && clamped.DuckPercent == 5 && clamped.Hotkeys.Count == Enum.GetValues<HotkeyAction>().Length);
 
             // Corrupt JSON falls back cleanly to safe defaults
             File.WriteAllText(Path.Combine(settingsDir, "settings.json"), "{broken json!!!");
             var fallback = RadioSettings.Load(settingsDir);
-            Assert(fallback.Volume == 35 && fallback.OsdEnabled && fallback.Hotkeys.Count == 9);
+            Assert(fallback.Volume == 35 && fallback.OsdEnabled && fallback.Hotkeys.Count == Enum.GetValues<HotkeyAction>().Length);
 
             // HasLibraryProfile checks
             string libDir = Path.Combine(settingsDir, "Library-v2");
@@ -974,6 +982,7 @@ internal static partial class Checks
             Assert(orphanAuto.Controls.OfType<CheckBox>().Count() == 4);
 
             TestStationScreens(form, uiDir, screenshotPath);
+            TestDriveScreens(screenshotPath);
 
             // SettingsDialog geometry & controls
             var loaded = RadioSettings.Load(uiDir);
@@ -986,7 +995,7 @@ internal static partial class Checks
                 settingsDlg.PerformLayout();
                 VerifyNoOverlaps(settingsDlg);
                 var listBoxes = settingsDlg.Controls.OfType<Panel>().SelectMany(p => p.Controls.OfType<ListBox>()).ToArray();
-                Assert(listBoxes.Length == 1 && listBoxes[0].Items.Count == 9);
+                Assert(listBoxes.Length == 1 && listBoxes[0].Items.Count == Enum.GetValues<HotkeyAction>().Length);
             }
 
             // HistoryDialog title formatting & geometry

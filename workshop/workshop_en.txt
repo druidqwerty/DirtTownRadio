@@ -8,17 +8,17 @@ description=The host picks a track in Yandex Music. Drivers and passengers tune 
 description=
 description=[b]No shared playlist or downloaded songs required.[/b] Everyone signs in to their own Yandex Music library and needs access to the track. No music, passwords or account data are sent to other players.
 description=
-description=[b]v0.4.0-preview.2 • Windows x64 • solo and private co-op[/b]
-description=Experimental. Verified offline against staging5; live game startup, signed-in playback and a two-PC drive have [b]not[/b] yet been tested on this build.
-description=[b]New in 0.4.0-preview.2:[/b] Updated for Dirt Town 0.2.0 [b]staging5[/b] (d92831bb5c11, build 27700264). Keeps separate host/guest panels, timeline, silent host handoff while guests stay in cars, [b]К эфиру[/b], stale-Like fix and clean logs.
-description=[b]Also included:[/b] personal volume, ducking for voice chat, fade-in, optional mute when unfocused, overlay, hotkeys, tray, diagnostics and session history (50 tracks in memory).
+description=[b]v0.5.0-preview.1 • Windows x64 • solo and private co-op[/b]
+description=Preview. Game and remote startup tested on staging5. Signed-in playback and a two-PC drive remain unverified.
+description=[b]New in 0.5:[/b] Bookmark tracks without liking them. Search 50 recent plays and filter 20 bookmarks until you close the remote. The host can click or drag the timeline during playback. Guests cannot change the station.
+description=Show a now-playing card in the cab or hide titles and artists in the overlay. Hold talk mode to lower just your music, without microphone access.
 description=
 description=[h2]Install on every PC (Guide-Only • GitHub)[/h2]
 description=[b]Per Dirt Town Steam Workshop rules, binary files (.dll / .exe) are not hosted in the Workshop.[/b] This Workshop item contains only this guide and licenses — download and install the mod from GitHub:
 description=[b]Requirements:[/b] Dirt Town 0.2.0 (d92831bb5c11, build 27700264) on [b]staging5[/b] (Steam → Properties → Betas), .NET 8 Desktop Runtime x64, WebView2 Runtime.
 description=[olist]
 description=[*][b]Option 1 — installer (check the Radio version first):[/b] run the unified text installer [url=https://github.com/druidqwerty/DirtTownModInstaller/releases/latest]DirtTownModInstaller.bat[/url]. It checks staging5, .NET 8 and WebView2, backs up existing files, installs [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] and verifies SHA-256.
-description=[*][b]Option 2 — manual:[/b] download [b]v0.4.0-preview.2[/b] from [url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.2]GitHub Releases[/url], close the game and remote and copy [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] next to [b]dirttown.exe[/b] (back up and move old Radio files out first). Never overwrite another mod's DLL — leave [b]VERSION.dll[/b] and [b]dxgi.dll[/b] alone.
+description=[*][b]Option 2 — manual:[/b] download [b]v0.5.0-preview.1[/b] from [url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.5.0-preview.1]GitHub Releases[/url], close the game and remote and copy [b]WINMM.dll[/b] + [b]DirtRadio.exe[/b] next to [b]dirttown.exe[/b] (back up and move old Radio files out first). Never overwrite another mod's DLL — leave [b]VERSION.dll[/b] and [b]dxgi.dll[/b] alone.
 description=[*]Start Dirt Town — [b]DirtRadio.exe[/b] opens automatically after the first frame without stealing focus (waits up to 300 s). Click [b]Открыть Яндекс Музыку[/b], sign in on the official site, authorize the remote and click [b]Подключить радио[/b] (optional auto-connect). Only the host picks music. Minimize it or send it to the system tray instead of closing.
 description=[/olist]
 description=The remote is in Russian. It requests Superb quality; if not confirmed, select it in the player's sound settings. The separate desktop app isn't required. Update both WINMM.dll and DirtRadio.exe together on every PC (v2 protocol; v1 is incompatible).
@@ -29,6 +29,8 @@ description=[*][b]Ctrl + ↑ / ↓[/b] — personal volume ±5% without audio dr
 description=[*][b]Ctrl + M[/b] — mute just your radio; [b]Ctrl + Shift + M[/b] — Voice Ducking (5–50%).
 description=[*][b]Ctrl + → / ←[/b] — next / previous song, [b]Ctrl + P[/b] — pause station (host only).
 description=[*][b]Ctrl + Shift + L[/b] — like (♥) current song; [b]Ctrl + Shift + R[/b] — guest force resync.
+description=[*][b]Hold Ctrl + Shift + Space[/b] — talk mode; release to restore your mix.
+description=[*][b]Ctrl + Shift + I[/b] — now playing; [b]Ctrl + Shift + B[/b] — bookmark (☆).
 description=[/list]
 description=Guests: confirm your subscription in the remote on this PC. You can clear the checkbox at any time. It does not grant access or replace sign-in. A delayed start does not necessarily mean access is blocked.
 description=
@@ -39,5 +41,5 @@ description=
 description=[h2]My mods • Dirt Town[/h2]
 description=[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862247526]Mod Economy[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862873969]Character Skins Pack[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3862313240]G 350 d Station Wagon 4.5[/url]  •  [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3864281015]Fast Load[/url]  •  [url=https://github.com/druidqwerty/DirtTownModInstaller/releases/latest]Unified .bat Installer (GitHub)[/url]
 description=
-description=[url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.2]GitHub — preview and setup[/url]
+description=[url=https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.5.0-preview.1]GitHub — preview and setup[/url]
 description=© 2026 druidqwerty. Code: MIT. MinHook and WebView2: respective licenses.

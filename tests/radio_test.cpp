@@ -66,7 +66,7 @@ void airTests() {
     }
 }
 void mediaTests() {
-    CHECK(AdapterVersion==0x00040000u && Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 &&
+    CHECK(AdapterVersion==0x00050000u && Magic==0x32525444 && sizeof(Wire)==40 && sizeof(Lane)==64 &&
           offsetof(Lane,reserved)==44 && offsetof(Lane,album)==48 && offsetof(Lane,tail)==56);
     Lane song{};song.magic=Magic;song.role=static_cast<uint32_t>(Role::Host);song.stamp=100000;
     song.track=MaxMediaId;song.album=MaxMediaId;song.duration=10000;song.position=1000;song.flags=Enabled|Playing;

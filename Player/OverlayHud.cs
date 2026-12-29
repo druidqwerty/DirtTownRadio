@@ -112,17 +112,31 @@ internal sealed class OverlayHud : Form
     internal static double ComputeOpacity(int opacityPercent) =>
         Math.Min(0.996, Math.Clamp(opacityPercent, 30, 100) / 100.0);
 
+    public void Dismiss()
+    {
+        if (IsDisposed) return;
+        hideTimer.Stop();
+        if (Visible) Hide();
+    }
+
+    internal void SetCard(OsdEvent ev, bool hideTitles)
+    {
+        current = ev.ForDisplay(hideTitles);
+        double scale = Math.Max(1.0, DeviceDpi / 96.0);
+        int logicalHeight = current.Progress.HasValue ? 112 : current.VolumePercent.HasValue ? 86 : 68;
+        Size = new Size((int)Math.Round(356 * scale), (int)Math.Round(logicalHeight * scale));
+        Invalidate();
+    }
+
     public void ShowNotification(OsdEvent ev, RadioSettings settings, IntPtr gameWindowHandle, bool forceShow = false)
     {
         if (IsDisposed) return;
         if (!forceShow && !settings.OsdEnabled) return;
         if (!forceShow && gameWindowHandle != IntPtr.Zero && IsIconic(gameWindowHandle)) return;
 
-        current = ev;
+        SetCard(ev, settings.OsdHideTitles);
         double scale = Math.Max(1.0, DeviceDpi / 96.0);
-        int width = (int)Math.Round(356 * scale);
-        int height = (int)Math.Round((ev.VolumePercent.HasValue ? 86 : 68) * scale);
-        var overlaySize = new Size(width, height);
+        var overlaySize = Size;
 
         Rectangle primaryWork = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1080);
         Rectangle anchor = primaryWork;
@@ -174,6 +188,12 @@ internal sealed class OverlayHud : Form
         using (var stripeBrush = new SolidBrush(stripeColor)) g.FillRectangle(stripeBrush, new Rectangle(0, 0, stripeW, bounds.Height));
         using (var borderPen = new Pen(CardBorder, 1f)) g.DrawRectangle(borderPen, new Rectangle(0, 0, bounds.Width - 1, bounds.Height - 1));
 
+        if (current.Progress is { } air) {
+            int headHeight = (int)Math.Round(20 * scale);
+            TextRenderer.DrawText(g, air.Station, pctFont, new Rectangle(padX, padTop, textW, headHeight), Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            padTop += headHeight + (int)Math.Round(2 * scale);
+        }
         int titleH = (int)Math.Round(22 * scale);
         int subH = (int)Math.Round(19 * scale);
         var titleRect = new Rectangle(padX, padTop, textW, titleH);
@@ -186,7 +206,20 @@ internal sealed class OverlayHud : Form
         TextRenderer.DrawText(g, titleText, titleFont, titleRect, current.Warning ? WarnRed : Paper, flags);
         TextRenderer.DrawText(g, subText, subFont, subRect, Dim, flags);
 
-        if (current.VolumePercent.HasValue) {
+        if (current.Progress is { Duration: > 0 } progress) {
+            int elapsed = Math.Clamp(progress.Position, 0, progress.Duration);
+            string clock = $"{DriveDial.Clock(elapsed)} / {DriveDial.Clock(progress.Duration)}";
+            int clockWidth = TextRenderer.MeasureText(g, clock, pctFont, bounds.Size, flags).Width;
+            int y = subRect.Bottom + (int)Math.Round(7 * scale);
+            int h = (int)Math.Round(18 * scale);
+            int barWidth = Math.Max(1, textW - clockWidth - (int)Math.Round(10 * scale));
+            var rail = new Rectangle(padX, y + h / 2 - (int)(2 * scale), barWidth, (int)(4 * scale));
+            using var steel = new SolidBrush(BarTrack);
+            using var gold = new SolidBrush(Accent);
+            g.FillRectangle(steel, rail);
+            g.FillRectangle(gold, rail.X, rail.Y, (int)((long)barWidth * elapsed / progress.Duration), rail.Height);
+            TextRenderer.DrawText(g, clock, pctFont, new Rectangle(padX, y, textW, h), Accent, flags | TextFormatFlags.Right);
+        } else if (current.VolumePercent.HasValue) {
             int pct = Math.Clamp(current.VolumePercent.Value, 0, 100);
             int barTop = subRect.Bottom + (int)Math.Round(8 * scale);
             int pctW = (int)Math.Round(66 * scale);

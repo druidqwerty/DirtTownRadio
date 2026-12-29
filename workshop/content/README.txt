@@ -1,4 +1,4 @@
-DIRT TOWN RADIO | v0.4.0-preview.2 | GUIDE-ONLY / ГАЙД И ССЫЛКИ (GITHUB)
+DIRT TOWN RADIO | v0.5.0-preview.1 | GUIDE-ONLY / ГАЙД И ССЫЛКИ (GITHUB)
 Dirt Town 0.2.0 d92831bb5c11 (build 27700264, Steam staging5) • Windows 10 2004+ or 11 x64
 Microsoft .NET 8 Desktop Runtime x64 + Microsoft Edge WebView2 Runtime
 
@@ -13,8 +13,8 @@ backs up existing files, installs WINMM.dll + DirtRadio.exe, and verifies SHA-25
 
 Option 2 (manual):
 1. Back up your profile and close Dirt Town and the remote.
-2. Download v0.4.0-preview.2 from GitHub Releases:
-   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.2
+2. Download v0.5.0-preview.1 from GitHub Releases:
+   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.5.0-preview.1
 3. Verify SHA-256 and copy WINMM.dll and DirtRadio.exe next to dirttown.exe
    (when updating, move your old Radio files to a backup folder first).
    Do NOT overwrite another loader or replace VERSION.dll / dxgi.dll.
@@ -27,12 +27,15 @@ Option 2 (manual):
 Default hotkeys (remappable in Settings):
 Ctrl+Up/Down volume (click-free), Ctrl+M mute, Ctrl+Shift+M ducking,
 Ctrl+Right/Left host next/prev, Ctrl+P host pause, Ctrl+Shift+L like, Ctrl+Shift+R resync.
-Includes click-through OSD, Soft Fade-In, tray, session history, Diagnostics, radio_native.log.
+Hold Ctrl+Shift+Space for talk mode. Ctrl+Shift+I: now playing. Ctrl+Shift+B: bookmark.
+Search 50 recent plays or filter 20 local bookmarks, all in memory until you exit.
+Host or solo: click or drag the timeline while playing. Guests have a read-only dial.
+Settings can hide titles and artists in the overlay. No microphone access.
 
 The host can step out and keep the station going for seated guests. Guests confirm their
 subscription locally (revocable, not a licence check). Use К эфиру to rejoin the current track.
-Track names and IDs are not logged by the remote. Static staging5 checks and offline tests
-verified; live staging5 startup, signed-in playback and two-PC co-op not yet tested.
+Track names and IDs are not logged by the remote. Game and remote startup on staging5 and offline
+tests verified; signed-in playback and two-PC co-op not yet tested.
 
 Uninstall / Save-Guard: No save conversion or save writes. Close both programs, remove only
 the WINMM.dll and DirtRadio.exe copies you installed, and unsubscribe. Sign out on shared PCs.
@@ -50,8 +53,8 @@ https://github.com/druidqwerty/DirtTownModInstaller/releases/latest
 
 Способ 2 (вручную):
 1. Сделайте резервную копию профиля и закройте Dirt Town и пульт.
-2. Скачайте выпуск v0.4.0-preview.2 с GitHub Releases:
-   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.4.0-preview.2
+2. Скачайте выпуск v0.5.0-preview.1 с GitHub Releases:
+   https://github.com/druidqwerty/DirtTownRadio/releases/tag/v0.5.0-preview.1
 3. Сверьте SHA-256 и скопируйте WINMM.dll и DirtRadio.exe рядом с dirttown.exe
    (при обновлении перенесите старые файлы радио в резервную папку).
    Не заменяйте чужую DLL и не трогайте VERSION.dll / dxgi.dll.
@@ -64,12 +67,15 @@ https://github.com/druidqwerty/DirtTownModInstaller/releases/latest
 Клавиши по умолчанию (меняются в Настройках):
 Ctrl+↑/↓ громкость без щелчков, Ctrl+M звук, Ctrl+Shift+M приглушение,
 Ctrl+→/← след./пред. у хоста, Ctrl+P пауза у хоста, Ctrl+Shift+L лайк, Ctrl+Shift+R ресинк.
-Есть click-through OSD, Soft Fade-In, трей, история сессии, Диагностика и radio_native.log.
+Удерживайте Ctrl+Shift+Пробел для разговора. Ctrl+Shift+I — что играет. Ctrl+Shift+B — закладка.
+В истории есть поиск по 50 прослушиваниям и фильтр на 20 закладок. Списки живут до закрытия пульта.
+Хост перематывает трек на шкале. У гостя на ней только время. Для «Рации» не нужен микрофон.
+Название и исполнителя в уведомлениях можно скрыть.
 
 Хост может выйти из машины, сохранив эфир для гостей в технике. Гость отмечает подписку
 локально и может снять отметку. Это не проверка лицензии. «К эфиру» возвращает к треку хоста.
-Пульт не пишет названия и ID песен в журнал. Проверены бинарник staging5 и офлайн-тесты;
-живой запуск на staging5, вход, воспроизведение и поездка на двух ПК не проверялись.
+Пульт не пишет названия и ID песен в журнал. Проверены запуск игры и пульта на staging5 и
+автономные тесты. Вход, воспроизведение и поездка на двух ПК не проверялись.
 
 Удаление / Save-Guard: сохранения не меняются. Закройте пульт и игру, уберите только
 установленные вами WINMM.dll и DirtRadio.exe и отпишитесь. На чужом ПК выйдите из аккаунта.

@@ -195,7 +195,7 @@
       Page:page?.Id||0,PageAlbum:page?.Album||trackCard(page)?.Album||0,Ready:document.readyState!=='loading' && !!(root || select(document,'main,[data-test-id="TRACK_PAGE"]') || location.pathname.startsWith('/collection')),
       Level:percent<0 || auth ? false : level(root,percent),Superb:superb,Observed:Math.round(observed*1000)};
   }
-  function control(op,id=0,album=0,value) {
+  function control(op,id=0,album=0,value,hostDuration,issued,ttl) {
     const root=bar(),song=current(root);
     const match=x=>x && x.Id===id && (!album || x.Album===album);
     if(op==='pause') {
@@ -225,10 +225,26 @@
       return buttons.play ? press(buttons.play) : session?.playbackState==='paused' && invoke('play');
     }
     if(op==='seek' && Number.isInteger(value) && value>=0 && value<86400000) {
-      const time=clock(root,songKey(song),isPlaying(root),performance.now());
+      const playing=isPlaying(root);
+      const time=clock(root,songKey(song),playing,performance.now());
       if(!time || value>=time.duration*1000) return false;
+      // A manual host gesture is bound to the exact live recording, including a zero album.
+      // The page may have paused or changed since the last native sample.
+      if(hostDuration!==undefined) {
+        const age=Date.now()-issued;
+        if(!playing || song.Album!==album || !Number.isInteger(hostDuration) ||
+            hostDuration!==Math.round(time.duration*1000) || !Number.isSafeInteger(issued) ||
+            !Number.isInteger(ttl) || ttl<1 || ttl>250 || age<0 || age>=ttl) return false;
+      }
       if(invoke('seekto',{seekTime:value/1000,fastSeek:false})) return true;
-      return !!time.slider && setRange(time.slider,value/1000/time.duration*Number(time.slider.max));
+      if(!time.slider || Number(time.slider.min)!==0) return false;
+      const max=Number(time.slider.max), target=value/1000/time.duration*max;
+      // A normalized slider with a missing step snaps to 0 or 1. Reject obviously
+      // coarse controls rather than skipping to the next song from the middle.
+      const step=time.slider.step==='any' ? 0 : Number(time.slider.step || 1);
+      const rounded=step===0 ? target : Math.round(target/step)*step;
+      if(!Number.isFinite(rounded) || rounded>=max || Math.abs(rounded-target)/max*time.duration>1) return false;
+      return setRange(time.slider,target);
     }
     return false;
   }

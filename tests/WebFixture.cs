@@ -32,18 +32,18 @@ internal static class WebFixture
         for (let a of ['play','pause','nexttrack','previoustrack','seekto']) ms.setActionHandler(a,e=>called=e.action+':'+(e.seekTime||0));
         </script>
         """;
-    public static void Run()
+    public static void Run(bool fullRadio, string? screenshotPath)
     {
         Exception? fault=null;
         var context=new ApplicationContext();
         Application.Idle+=Start;
         Application.Run(context);
         if(fault!=null) throw fault;
-        Console.WriteLine("PASS: offline WebView2 fixture");
+        Console.WriteLine(fullRadio ? "PASS: offline Radio + shared memory + WebView2, host/relay/guest, no media" : "PASS: offline WebView2 fixture");
         async void Start(object? sender,EventArgs args)
         {
             Application.Idle-=Start;
-            try {await Verify().WaitAsync(TimeSpan.FromSeconds(22));}
+            try {await (fullRadio ? RadioFixture.Verify(screenshotPath) : Verify()).WaitAsync(TimeSpan.FromSeconds(28));}
             catch(Exception e){fault=e;}
             finally {context.ExitThread();}
         }
@@ -242,12 +242,27 @@ internal static class WebFixture
             check(uncertain() && !seek() && called==='','incompatible total and session');
             end.textContent='03:20';
             check(probe().Reliable && seek() && called==='seekto:60','clocks agree again');
+            called='';
+            const manual=(album,len,at=Date.now(),ttl=250)=>control('seek',73,album,0,len,at,ttl);
+            check(!manual(82,199999) && !manual(0,200000) && !called,'host duration and album must match exactly');
+            check(!manual(82,200000,Date.now()-250) && !manual(82,200000,Date.now()+2000) &&
+              !manual(82,200000,Date.now(),251) && !control('seek',73,82,0,200000) && !called,'expired, future or missing host deadline');
+            ms.playbackState='paused';
+            check(!manual(82,200000) && !called,'host seek does not resume a paused bar');
+            ms.playbackState='playing';
+            check(manual(82,200000) && called==='seekto:0','go to start of live song');
             ms.setActionHandler('seekto',null);
             song('/album/82/track/74');
             end.textContent='04:00';
             t.value='0';
-            check(control('seek',74,82,60000) && +t.value===25,'DOM seek uses current 240 s, not previous 200 s');
+            check(!control('seek',74,82,60000,200000,Date.now(),250) && +t.value===0,'host slider length changed during gesture');
+            check(control('seek',74,82,60000,240000,Date.now(),250) && +t.value===25,'DOM seek uses current 240 s, not previous 200 s');
             check(!control('seek',74,82,240000) && +t.value===25,'out of range');
+            t.max='1'; t.removeAttribute('step'); t.value='0';
+            check(!control('seek',74,82,120000,240000,Date.now(),250) && +t.value===0,'do not snap to end of coarse slider');
+            t.step='any';
+            check(control('seek',74,82,120000,240000,Date.now(),250) && +t.value===0.5,'continuous fractional slider');
+            t.max='100'; t.step='0.1'; t.value='25';
             links[0].href='/album/82/track/73';
             check(probe().Id===0 && uncertain() && !control('seek',74,82,60000),'ambiguous player during manual change');
             """);

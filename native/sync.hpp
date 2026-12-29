@@ -9,7 +9,7 @@
 namespace radio {
 using Tick = uint64_t;
 constexpr uint32_t Magic = 0x32525444; // DTR2, little endian
-constexpr uint32_t AdapterVersion = 0x00040000u; // v0.4.0, same v2 wire and lane layout
+constexpr uint32_t AdapterVersion = 0x00050000u; // v0.5.0, same v2 wire and lane layout
 constexpr uint64_t MaxMediaId = 999999999999ULL;
 constexpr uint32_t Enabled=1, Playing=2, Inside=4, Audience=8;
 constexpr uint32_t MaxLength=24*3600*1000;
